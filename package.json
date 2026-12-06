@@ -6,13 +6,23 @@
   "main": "src/index.js",
   "scripts": {
     "dev": "node --watch src/index.js",
-    "start": "node src/index.js"
+    "start": "node src/index.js",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate",
+    "ingest:clean": "node scripts/clean.js",
+    "ingest:chunk": "node scripts/chunk.js",
+    "ingest:embed": "node scripts/embed.js"
   },
   "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
+    "drizzle-orm": "^0.45.4",
     "express": "^4.21.2",
     "pg": "^8.23.1",
     "pino": "^10.4.0"
+  },
+  "devDependencies": {
+    "drizzle-kit": "^0.31.11"
   }
 }
