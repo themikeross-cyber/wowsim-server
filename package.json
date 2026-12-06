@@ -11,7 +11,8 @@
     "db:migrate": "drizzle-kit migrate",
     "ingest:clean": "node scripts/clean.js",
     "ingest:chunk": "node scripts/chunk.js",
-    "ingest:embed": "node scripts/embed.js"
+    "ingest:embed": "node scripts/embed.js",
+    "search": "node scripts/search.js"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
