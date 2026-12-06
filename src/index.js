@@ -3,6 +3,7 @@ import cors from "cors";
 import express from "express";
 import pg from "pg";
 import { log } from "./logger.js";
+import { searchCorpus } from "./search.js";
 
 const { Pool } = pg;
 
@@ -43,6 +44,36 @@ app.get("/api/health", async (_req, res) => {
   } catch (err) {
     log.error("request_failed", { route: "/api/health", message: err.message });
     res.status(503).json({ status: "ok", db: "error" });
+  }
+});
+
+app.get("/api/search", async (req, res) => {
+  const raw = req.query.q;
+  const q = typeof raw === "string" ? raw.trim() : "";
+
+  if (!q) {
+    res.status(400).json({ error: "Missing q" });
+    return;
+  }
+
+  if (q.length > 500) {
+    res.status(400).json({ error: "Question too long" });
+    return;
+  }
+
+  try {
+    const started = Date.now();
+    const results = await searchCorpus(pool, q, 3);
+    const top = results[0];
+    log.info("search_done", {
+      ms: Math.round(Date.now() - started),
+      result_count: results.length,
+      top_similarity: top ? Number(top.similarity.toFixed(3)) : null,
+    });
+    res.json({ results });
+  } catch (err) {
+    log.error("request_failed", { route: "/api/search", message: err.message });
+    res.status(500).json({ error: "Search failed" });
   }
 });
 

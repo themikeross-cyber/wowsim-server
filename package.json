@@ -12,7 +12,8 @@
     "ingest:clean": "node scripts/clean.js",
     "ingest:chunk": "node scripts/chunk.js",
     "ingest:embed": "node scripts/embed.js",
-    "search": "node scripts/search.js"
+    "search": "node scripts/search.js",
+    "prefetch:model": "node scripts/prefetch-model.js"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
