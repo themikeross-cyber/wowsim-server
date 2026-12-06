@@ -2,6 +2,7 @@ import "dotenv/config";
 import cors from "cors";
 import express from "express";
 import pg from "pg";
+import { log } from "./logger.js";
 
 const { Pool } = pg;
 
@@ -26,5 +27,5 @@ app.get("/api/health", async (_req, res) => {
 const port = process.env.PORT || 3000;
 
 app.listen(port, () => {
-  console.log(`Server running on port ${port}`);
+  log.info("server_started", { port });
 });
