@@ -36,7 +36,9 @@ app.use((req, res, next) => {
 
 app.get("/api/health", async (_req, res) => {
   try {
+    const started = Date.now();
     await pool.query("SELECT 1");
+    log.debug("db_check_ok", { ms: Math.round(Date.now() - started) });
     res.json({ status: "ok", db: "ok" });
   } catch (err) {
     log.error("request_failed", { route: "/api/health", message: err.message });
