@@ -15,13 +15,38 @@ const app = express();
 
 app.use(cors({ origin: process.env.CLIENT_ORIGIN }));
 
+app.use((req, res, next) => {
+  const method = req.method;
+  const route = req.path;
+  const started = Date.now();
+
+  log.info("request_start", { method, route });
+
+  res.on("finish", () => {
+    log.info("request_done", {
+      method,
+      route,
+      status: res.statusCode,
+      ms: Math.round(Date.now() - started),
+    });
+  });
+
+  next();
+});
+
 app.get("/api/health", async (_req, res) => {
   try {
     await pool.query("SELECT 1");
     res.json({ status: "ok", db: "ok" });
-  } catch {
+  } catch (err) {
+    log.error("request_failed", { route: "/api/health", message: err.message });
     res.status(503).json({ status: "ok", db: "error" });
   }
+});
+
+app.use((err, req, res, _next) => {
+  log.error("request_failed", { route: req.path, message: err.message });
+  res.status(500).json({ error: "Internal server error" });
 });
 
 const port = process.env.PORT || 3000;
