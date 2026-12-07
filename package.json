@@ -13,6 +13,7 @@
     "ingest:chunk": "node scripts/chunk.js",
     "ingest:embed": "node scripts/embed.js",
     "search": "node scripts/search.js",
+    "ask": "node scripts/ask.js",
     "prefetch:model": "node scripts/prefetch-model.js"
   },
   "dependencies": {
@@ -21,6 +22,7 @@
     "dotenv": "^18.0.10",
     "drizzle-orm": "^0.45.4",
     "express": "^4.21.2",
+    "openai": "^7.71.0",
     "pg": "^8.23.1",
     "pino": "^10.4.0"
   },
