@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -6,12 +6,14 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const corpusDir = join(root, "trailhead-corpus");
 const cleanDir = join(corpusDir, "clean");
 
-const files = [
-  "employee-handbook.md",
-  "product-faq.md",
-  "returns-shipping-policy.txt",
-  "store-operations-manual.md",
-];
+const files = readdirSync(corpusDir, { withFileTypes: true })
+  .filter(
+    (entry) =>
+      entry.isFile() &&
+      (entry.name.endsWith(".md") || entry.name.endsWith(".txt")),
+  )
+  .map((entry) => entry.name)
+  .sort();
 
 function wordCount(text) {
   const words = text.trim().split(/\s+/).filter(Boolean);
