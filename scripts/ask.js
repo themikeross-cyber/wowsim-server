@@ -23,6 +23,21 @@ function isRefusal(answer) {
   return answer.trim().replace(/\.+$/, "") === refusal.replace(/\.$/, "");
 }
 
+function chunkPreview(content) {
+  return `${content.replace(/\r?\n/g, " ").slice(0, 150)}...`;
+}
+
+function printRetrieved(results) {
+  console.log("Retrieved:");
+  results.forEach((result, index) => {
+    const similarity = Number(result.similarity).toFixed(3);
+    console.log(
+      `  ${index + 1}. ${result.source} - chunk ${result.chunkIndex} - ${similarity} - "${chunkPreview(result.content)}"`,
+    );
+  });
+  console.log("");
+}
+
 function formatSource(results) {
   const labels = results
     .map((result) => `${result.source} - ${result.chunkIndex}`)
@@ -82,6 +97,7 @@ async function askModel(question, results) {
 
   const completion = await client.chat.completions.create({
     model: process.env.XAI_MODEL,
+    temperature: 0,
     messages: [
       { role: "system", content: instructions },
       {
@@ -153,6 +169,7 @@ async function main() {
         result_count: 0,
         top_similarity: topSimilarity,
       });
+      printRetrieved(results);
       console.log(refusal);
       return 0;
     }
@@ -176,6 +193,7 @@ async function main() {
     });
 
     const { text, numbers } = splitUsed(answer);
+    printRetrieved(results);
     if (isRefusal(text)) {
       console.log(refusal);
       return 0;
