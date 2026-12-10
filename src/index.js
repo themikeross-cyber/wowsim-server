@@ -3,6 +3,7 @@ import cors from "cors";
 import express from "express";
 import pg from "pg";
 import { answerQuestion, isGame } from "./ask.js";
+import { BlizzardFailure, CharacterNotFound, fetchCharacter, isRegion, validateCharacterQuery } from "./character.js";
 import { log } from "./logger.js";
 import { searchAppCorpus } from "./search.js";
 
@@ -122,6 +123,44 @@ app.post("/api/ask", async (req, res) => {
     finish(200, result);
   } catch {
     finish(500, { error: "Ask failed" });
+  }
+});
+
+app.get("/api/character", async (req, res) => {
+  const started = Date.now();
+  const region = typeof req.query.region === "string" ? req.query.region.trim().toLowerCase() : "";
+  const realm = typeof req.query.realm === "string" ? req.query.realm.trim() : "";
+  const name = typeof req.query.name === "string" ? req.query.name.trim() : "";
+
+  function finish(status, payload) {
+    log.info("character_request", {
+      route: "/api/character",
+      region: isRegion(region) ? region : null,
+      status,
+      ms: Math.round(Date.now() - started),
+    });
+    res.status(status).json(payload);
+  }
+
+  const invalid = validateCharacterQuery({ region, realm, name });
+  if (invalid) {
+    finish(400, { error: invalid });
+    return;
+  }
+
+  try {
+    const character = await fetchCharacter({ region, realm, name });
+    finish(200, character);
+  } catch (error) {
+    if (error instanceof CharacterNotFound) {
+      finish(404, { error: "Character not found" });
+      return;
+    }
+    if (error instanceof BlizzardFailure) {
+      finish(502, { error: "Blizzard request failed" });
+      return;
+    }
+    finish(502, { error: "Blizzard request failed" });
   }
 });
 
