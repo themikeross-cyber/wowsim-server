@@ -3,7 +3,7 @@ import cors from "cors";
 import express from "express";
 import pg from "pg";
 import { answerQuestion, isGame } from "./ask.js";
-import { BlizzardFailure, CharacterNotFound, fetchCharacter, isRegion, validateCharacterQuery } from "./character.js";
+import { BlizzardFailure, CharacterNotFound, ForeverUnavailable, fetchCharacter, isRegion, validateCharacterQuery } from "./character.js";
 import { log } from "./logger.js";
 import { searchAppCorpus } from "./search.js";
 
@@ -131,6 +131,8 @@ app.get("/api/character", async (req, res) => {
   const region = typeof req.query.region === "string" ? req.query.region.trim().toLowerCase() : "";
   const realm = typeof req.query.realm === "string" ? req.query.realm.trim() : "";
   const name = typeof req.query.name === "string" ? req.query.name.trim() : "";
+  const rawGame = typeof req.query.game === "string" ? req.query.game.trim().toLowerCase() : "";
+  const game = rawGame || "midnight";
 
   function finish(status, payload) {
     log.info("character_request", {
@@ -142,16 +144,20 @@ app.get("/api/character", async (req, res) => {
     res.status(status).json(payload);
   }
 
-  const invalid = validateCharacterQuery({ region, realm, name });
+  const invalid = validateCharacterQuery({ region, realm, name, game });
   if (invalid) {
     finish(400, { error: invalid });
     return;
   }
 
   try {
-    const character = await fetchCharacter({ region, realm, name });
+    const character = await fetchCharacter({ region, realm, name, game });
     finish(200, character);
   } catch (error) {
+    if (error instanceof ForeverUnavailable) {
+      finish(501, { error: "Forever character lookup isn't available yet" });
+      return;
+    }
     if (error instanceof CharacterNotFound) {
       finish(404, { error: "Character not found" });
       return;

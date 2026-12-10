@@ -1,4 +1,5 @@
 const regions = new Set(["us", "eu"]);
+const games = new Set(["forever", "midnight"]);
 const profileText = /^[\p{L} '\-]+$/u;
 const tokenUrl = "https://oauth.battle.net/token";
 
@@ -28,6 +29,9 @@ let cachedToken = "";
 let tokenExpiresAt = 0;
 let tokenRequest = null;
 
+const iconTtlMs = 24 * 60 * 60 * 1000;
+const iconCache = new Map();
+
 export class CharacterNotFound extends Error {
   constructor() {
     super("Character not found");
@@ -42,6 +46,13 @@ export class BlizzardFailure extends Error {
   }
 }
 
+export class ForeverUnavailable extends Error {
+  constructor() {
+    super("Forever character lookup isn't available yet");
+    this.name = "ForeverUnavailable";
+  }
+}
+
 export function isRegion(value) {
   return regions.has(value);
 }
@@ -50,10 +61,13 @@ function isProfileText(value) {
   return value.length > 0 && value.length < 50 && profileText.test(value);
 }
 
-export function validateCharacterQuery({ region, realm, name }) {
+export function validateCharacterQuery({ region, realm, name, game }) {
   if (!isRegion(region)) return "Invalid region";
-  if (!realm) return "Missing realm";
-  if (!isProfileText(realm)) return "Invalid realm";
+  if (!games.has(game)) return "Invalid game";
+  if (game === "midnight") {
+    if (!realm) return "Missing realm";
+    if (!isProfileText(realm)) return "Invalid realm";
+  }
   if (!name) return "Missing name";
   if (!isProfileText(name)) return "Invalid name";
   return "";
@@ -65,6 +79,10 @@ export function realmSlug(realm) {
 
 function characterSlug(name) {
   return name.toLowerCase().replaceAll("'", "").replaceAll(" ", "");
+}
+
+function foreverSlug(name) {
+  return name.toLowerCase().trim().replace(/\s+/g, "-");
 }
 
 function round1(value) {
@@ -145,9 +163,9 @@ function clearToken() {
   tokenExpiresAt = 0;
 }
 
-async function profileGet(region, path, token, { notFound = "character" } = {}) {
+async function profileGet(region, path, token, { notFound = "character", namespace = `profile-${region}` } = {}) {
   const url = new URL(`https://${region}.api.blizzard.com/profile/wow/character/${path}`);
-  url.searchParams.set("namespace", `profile-${region}`);
+  url.searchParams.set("namespace", namespace);
   url.searchParams.set("locale", "en_US");
 
   let response;
@@ -155,7 +173,7 @@ async function profileGet(region, path, token, { notFound = "character" } = {}) 
     response = await fetch(url, {
       headers: {
         Authorization: `Bearer ${token}`,
-        "Battlenet-Namespace": `profile-${region}`,
+        "Battlenet-Namespace": namespace,
       },
       signal: AbortSignal.timeout(15000),
     });
@@ -177,12 +195,118 @@ async function profileGet(region, path, token, { notFound = "character" } = {}) 
     throw error;
   }
 
+  if (response.status === 403) {
+    await response.arrayBuffer().catch(() => {});
+    if (namespace.startsWith("profile-forever-")) throw new ForeverUnavailable();
+    throw new BlizzardFailure();
+  }
+
   if (!response.ok) {
     await response.arrayBuffer().catch(() => {});
     throw new BlizzardFailure();
   }
 
   return readJson(response);
+}
+
+function staticNamespace(region, game) {
+  return game === "forever" ? `static-forever-${region}` : `static-${region}`;
+}
+
+function readIconCache(namespace, id) {
+  const key = `${namespace}:${id}`;
+  const hit = iconCache.get(key);
+  if (!hit) return null;
+  if (Date.now() >= hit.expiresAt) {
+    iconCache.delete(key);
+    return null;
+  }
+  return hit.url;
+}
+
+function storeIconCache(namespace, id, url) {
+  iconCache.set(`${namespace}:${id}`, { url, expiresAt: Date.now() + iconTtlMs });
+}
+
+async function fetchItemIcon(region, namespace, id, token) {
+  const url = new URL(`https://${region}.api.blizzard.com/data/wow/media/item/${id}`);
+  url.searchParams.set("namespace", namespace);
+  url.searchParams.set("locale", "en_US");
+
+  let response;
+  try {
+    response = await fetch(url, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Battlenet-Namespace": namespace,
+      },
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch {
+    return null;
+  }
+
+  if (response.status === 401) {
+    await response.arrayBuffer().catch(() => {});
+    const error = new BlizzardFailure();
+    error.unauthorized = true;
+    throw error;
+  }
+
+  if (!response.ok) {
+    await response.arrayBuffer().catch(() => {});
+    return null;
+  }
+
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    return null;
+  }
+
+  const icon = (payload?.assets ?? []).find(
+    (asset) => asset?.key === "icon" && typeof asset.value === "string" && asset.value,
+  );
+  return icon?.value ?? null;
+}
+
+async function itemIconUrl(region, namespace, id, token) {
+  const cached = readIconCache(namespace, id);
+  if (cached) return cached;
+
+  let url;
+  try {
+    url = await fetchItemIcon(region, namespace, id, token);
+  } catch (error) {
+    if (!error?.unauthorized) return null;
+    clearToken();
+    try {
+      url = await fetchItemIcon(region, namespace, id, await getAppToken());
+    } catch {
+      return null;
+    }
+  }
+
+  if (url) storeIconCache(namespace, id, url);
+  return url;
+}
+
+async function addItemIcons(items, region, game, token) {
+  const namespace = staticNamespace(region, game);
+  const ids = [...new Set(Object.values(items).map((item) => item.iconId).filter((id) => id != null))];
+  const urls = new Map();
+
+  await Promise.all(ids.map(async (id) => {
+    const url = await itemIconUrl(region, namespace, id, token);
+    if (url) urls.set(id, url);
+  }));
+
+  for (const item of Object.values(items)) {
+    const url = urls.get(item.iconId);
+    delete item.iconId;
+    if (url) item.iconUrl = url;
+  }
 }
 
 function primaryName(className, specName) {
@@ -229,6 +353,41 @@ function statBlock(statistics, className, specName) {
   return stats;
 }
 
+function classicNumber(stat) {
+  const value = finiteNumber(stat) ?? finiteNumber(stat?.effective) ?? finiteNumber(stat?.value);
+  return value == null ? null : Math.round(value);
+}
+
+function classicStatBlock(statistics) {
+  const stats = {};
+  const health = finiteNumber(statistics?.health);
+  if (health != null) stats.health = Math.round(health);
+
+  const strength = effectiveStat(statistics?.strength);
+  const agility = effectiveStat(statistics?.agility);
+  const intellect = effectiveStat(statistics?.intellect);
+  const stamina = effectiveStat(statistics?.stamina);
+  if (strength != null) stats.strength = strength;
+  if (agility != null) stats.agility = agility;
+  if (intellect != null) stats.intellect = intellect;
+  if (stamina != null) stats.stamina = stamina;
+
+  const attackPower = classicNumber(statistics?.attack_power);
+  const spellPower = classicNumber(statistics?.spell_power) ?? classicNumber(statistics?.bonus_spell_power);
+  if (attackPower != null) stats.attackPower = attackPower;
+  if (spellPower != null) stats.spellPower = spellPower;
+
+  const crit = percentStat(statistics?.melee_crit)
+    ?? percentStat(statistics?.spell_crit)
+    ?? percentStat(statistics?.ranged_crit);
+  const hit = percentStat(statistics?.melee_hit)
+    ?? percentStat(statistics?.spell_hit)
+    ?? percentStat(statistics?.ranged_hit);
+  if (crit != null) stats.crit = crit;
+  if (hit != null) stats.hit = hit;
+  return stats;
+}
+
 const slotOrder = [
   "head",
   "neck",
@@ -261,6 +420,8 @@ function mapItems(equipment) {
     const itemLevel = finiteNumber(equipped?.level?.value);
     if (itemLevel != null) item.itemLevel = Math.round(itemLevel);
     item.itemId = Math.round(itemId);
+    const mediaId = finiteNumber(equipped?.media?.id) ?? itemId;
+    item.iconId = Math.round(mediaId);
     found[key] = item;
   }
 
@@ -303,17 +464,7 @@ function averageItemLevel(summary, items) {
   return Math.round(levels.reduce((sum, level) => sum + level, 0) / levels.length);
 }
 
-async function loadCharacter({ region, realm, name }) {
-  const token = await getAppToken();
-  const path = `${realmSlug(realm)}/${characterSlug(name)}`;
-  const summary = await profileGet(region, path, token);
-  const [equipment, statistics, specializations, media] = await Promise.all([
-    profileGet(region, `${path}/equipment`, token, { notFound: "blizzard" }),
-    profileGet(region, `${path}/statistics`, token, { notFound: "blizzard" }),
-    profileGet(region, `${path}/specializations`, token, { notFound: "blizzard" }),
-    profileGet(region, `${path}/character-media`, token, { notFound: "empty" }),
-  ]);
-
+function buildCharacter(summary, equipment, statistics, specializations, media, name, game) {
   const className = summary?.character_class?.name ?? "";
   const { activeSpec, specs } = mapSpecs(specializations, summary);
   const items = mapItems(equipment);
@@ -327,9 +478,51 @@ async function loadCharacter({ region, realm, name }) {
     specs,
     averageItemLevel: averageItemLevel(summary, items),
     items,
-    stats: statBlock(statistics, className, activeSpec),
+    stats: game === "forever"
+      ? classicStatBlock(statistics)
+      : statBlock(statistics, className, activeSpec),
     renderUrl: renderUrl(media),
   };
+}
+
+async function loadProfile(region, path, token, namespace, name, game) {
+  const summary = await profileGet(region, path, token, { namespace, notFound: "empty" });
+  if (!summary) return null;
+
+  const [equipment, statistics, specializations, media] = await Promise.all([
+    profileGet(region, `${path}/equipment`, token, { namespace, notFound: "blizzard" }),
+    profileGet(region, `${path}/statistics`, token, { namespace, notFound: "blizzard" }),
+    profileGet(region, `${path}/specializations`, token, { namespace, notFound: "blizzard" }),
+    profileGet(region, `${path}/character-media`, token, { namespace, notFound: "empty" }),
+  ]);
+
+  const character = buildCharacter(summary, equipment, statistics, specializations, media, name, game);
+  await addItemIcons(character.items, region, game, token);
+  return character;
+}
+
+async function loadForever({ region, name, token }) {
+  const namespace = `profile-forever-${region}`;
+  const character = await loadProfile(
+    region,
+    foreverSlug(name),
+    token,
+    namespace,
+    name,
+    "forever",
+  );
+  if (!character) throw new CharacterNotFound();
+  return character;
+}
+
+async function loadCharacter({ region, realm, name, game }) {
+  const token = await getAppToken();
+  if (game === "forever") return loadForever({ region, name, token });
+
+  const path = `${realmSlug(realm)}/${characterSlug(name)}`;
+  const character = await loadProfile(region, path, token, `profile-${region}`, name, "midnight");
+  if (!character) throw new CharacterNotFound();
+  return character;
 }
 
 export async function fetchCharacter(query) {
@@ -341,11 +534,17 @@ export async function fetchCharacter(query) {
       try {
         return await loadCharacter(query);
       } catch (retryError) {
-        if (retryError instanceof CharacterNotFound) throw retryError;
+        if (retryError instanceof CharacterNotFound || retryError instanceof ForeverUnavailable) {
+          throw retryError;
+        }
         throw new BlizzardFailure();
       }
     }
-    if (error instanceof CharacterNotFound || error instanceof BlizzardFailure) throw error;
+    if (
+      error instanceof CharacterNotFound
+      || error instanceof BlizzardFailure
+      || error instanceof ForeverUnavailable
+    ) throw error;
     throw new BlizzardFailure();
   }
 }
