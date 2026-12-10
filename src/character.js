@@ -548,3 +548,104 @@ export async function fetchCharacter(query) {
     throw new BlizzardFailure();
   }
 }
+
+const realmTtlMs = 24 * 60 * 60 * 1000;
+const realmCache = new Map();
+const realmRequests = new Map();
+
+function readRealmCache(region) {
+  const hit = realmCache.get(region);
+  if (!hit) return null;
+  if (Date.now() >= hit.expiresAt) {
+    realmCache.delete(region);
+    return null;
+  }
+  return hit.realms;
+}
+
+function storeRealmCache(region, realms) {
+  realmCache.set(region, { realms, expiresAt: Date.now() + realmTtlMs });
+}
+
+async function requestRealmIndex(region, token) {
+  const namespace = `dynamic-${region}`;
+  const url = new URL(`https://${region}.api.blizzard.com/data/wow/realm/index`);
+  url.searchParams.set("namespace", namespace);
+  url.searchParams.set("locale", "en_US");
+
+  let response;
+  try {
+    response = await fetch(url, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Battlenet-Namespace": namespace,
+      },
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch {
+    throw new BlizzardFailure();
+  }
+
+  if (response.status === 401) {
+    await response.arrayBuffer().catch(() => {});
+    const error = new BlizzardFailure();
+    error.unauthorized = true;
+    throw error;
+  }
+
+  if (!response.ok) {
+    await response.arrayBuffer().catch(() => {});
+    throw new BlizzardFailure();
+  }
+
+  const payload = await readJson(response);
+  if (!Array.isArray(payload?.realms)) throw new BlizzardFailure();
+
+  const realms = [];
+  for (const realm of payload.realms) {
+    if (typeof realm?.name !== "string" || !realm.name) continue;
+    if (typeof realm?.slug !== "string" || !realm.slug) continue;
+    realms.push({ name: realm.name, slug: realm.slug });
+  }
+  realms.sort((a, b) => a.name.localeCompare(b.name, "en"));
+  return realms;
+}
+
+async function loadRealms(region) {
+  return requestRealmIndex(region, await getAppToken());
+}
+
+async function loadAndCacheRealms(region) {
+  try {
+    const realms = await loadRealms(region);
+    storeRealmCache(region, realms);
+    return realms;
+  } catch (error) {
+    if (error?.unauthorized) {
+      clearToken();
+      try {
+        const realms = await loadRealms(region);
+        storeRealmCache(region, realms);
+        return realms;
+      } catch {
+        throw new BlizzardFailure();
+      }
+    }
+    if (error instanceof BlizzardFailure) throw error;
+    throw new BlizzardFailure();
+  }
+}
+
+export async function fetchRealms(region) {
+  const cached = readRealmCache(region);
+  if (cached) return cached;
+
+  const existing = realmRequests.get(region);
+  if (existing) return existing;
+
+  const request = loadAndCacheRealms(region).finally(() => {
+    realmRequests.delete(region);
+  });
+  realmRequests.set(region, request);
+  return request;
+}

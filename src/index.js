@@ -3,7 +3,7 @@ import cors from "cors";
 import express from "express";
 import pg from "pg";
 import { answerQuestion, isGame } from "./ask.js";
-import { BlizzardFailure, CharacterNotFound, ForeverUnavailable, fetchCharacter, isRegion, validateCharacterQuery } from "./character.js";
+import { BlizzardFailure, CharacterNotFound, ForeverUnavailable, fetchCharacter, fetchRealms, isRegion, validateCharacterQuery } from "./character.js";
 import { log } from "./logger.js";
 import { searchAppCorpus } from "./search.js";
 
@@ -167,6 +167,33 @@ app.get("/api/character", async (req, res) => {
       return;
     }
     finish(502, { error: "Blizzard request failed" });
+  }
+});
+
+app.get("/api/realms", async (req, res) => {
+  const started = Date.now();
+  const region = typeof req.query.region === "string" ? req.query.region.trim().toLowerCase() : "";
+
+  function finish(status, payload) {
+    log.info("realms_request", {
+      route: "/api/realms",
+      region: isRegion(region) ? region : null,
+      status,
+      ms: Math.round(Date.now() - started),
+    });
+    res.status(status).json(payload);
+  }
+
+  if (!isRegion(region)) {
+    finish(400, { error: "Invalid region" });
+    return;
+  }
+
+  try {
+    const realms = await fetchRealms(region);
+    finish(200, { realms });
+  } catch {
+    finish(502, { error: "Realm list isn't available right now" });
   }
 });
 
