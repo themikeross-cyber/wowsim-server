@@ -6,14 +6,54 @@ import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import "dotenv/config";
 import pg from "pg";
-import { documentChunks } from "../src/db/schema.js";
+import { appCorpusChunks, documentChunks } from "../src/db/schema.js";
 
 const { Pool } = pg;
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const chunksPath = join(root, "trailhead-corpus", "chunks.json");
+const defaultChunksPath = join(root, "trailhead-corpus", "chunks.json");
+const appChunksPath = join(root, "app-corpus", "chunks.json");
 const batchSize = 16;
 const embeddingDimensions = 384;
+const tables = {
+  document_chunks: documentChunks,
+  app_corpus_chunks: appCorpusChunks,
+};
+
+function parseArgs(argv) {
+  let tableName = "document_chunks";
+  let chunksPath = "";
+  let chunksChosen = false;
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === "--table") {
+      tableName = argv[index + 1] ?? "";
+      index += 1;
+      continue;
+    }
+    if (arg === "--chunks") {
+      chunksPath = argv[index + 1] ?? "";
+      chunksChosen = true;
+      index += 1;
+    }
+  }
+
+  if (!chunksChosen) {
+    chunksPath = tableName === "app_corpus_chunks" ? appChunksPath : defaultChunksPath;
+  }
+
+  return { tableName, chunksPath };
+}
+
+function appRowsReady(chunks) {
+  return chunks.every((chunk) =>
+    (chunk.gameVersion === "forever" || chunk.gameVersion === "midnight") &&
+    typeof chunk.section === "string" &&
+    typeof chunk.source === "string" &&
+    chunk.source.length > 0
+  );
+}
 
 function reportError(error, fallback) {
   const message = error instanceof Error ? error.message : "";
@@ -70,6 +110,18 @@ async function embedChunks(chunks) {
 
 async function main() {
   const started = Date.now();
+  const { tableName, chunksPath } = parseArgs(process.argv.slice(2));
+  const table = tables[tableName];
+
+  if (!table) {
+    console.error("Unknown table");
+    return 1;
+  }
+
+  if (!chunksPath) {
+    console.error("Chunks file was not found");
+    return 1;
+  }
 
   if (!process.env.DATABASE_URL) {
     console.error("DATABASE_URL is not set");
@@ -82,6 +134,11 @@ async function main() {
     return 1;
   }
 
+  if (tableName === "app_corpus_chunks" && !appRowsReady(chunks)) {
+    console.error("Chunk is missing gameVersion or section");
+    return 1;
+  }
+
   const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
     ssl: true,
@@ -90,11 +147,11 @@ async function main() {
   const db = drizzle(pool);
 
   try {
-    const table = await db.execute(
-      sql`SELECT to_regclass('public.document_chunks') AS name`,
+    const existing = await db.execute(
+      sql`SELECT to_regclass(${`public.${tableName}`}) AS name`,
     );
-    if (!table.rows[0]?.name) {
-      console.error("document_chunks does not exist. Run npm run db:migrate");
+    if (!existing.rows[0]?.name) {
+      console.error(`${tableName} does not exist. Run npm run db:migrate`);
       return 1;
     }
 
@@ -107,24 +164,37 @@ async function main() {
     }
 
     await db.transaction(async (tx) => {
-      await tx.delete(documentChunks);
+      await tx.delete(table);
       if (chunks.length === 0) return;
 
-      await tx.insert(documentChunks).values(
-        chunks.map((chunk, index) => ({
-          source: chunk.source,
-          chunkIndex: chunk.chunkIndex,
-          content: chunk.content,
-          embedding: embeddings[index],
-        })),
+      await tx.insert(table).values(
+        chunks.map((chunk, index) => {
+          const row = {
+            source: chunk.source,
+            chunkIndex: chunk.chunkIndex,
+            content: chunk.content,
+            embedding: embeddings[index],
+          };
+          if (tableName === "app_corpus_chunks") {
+            row.gameVersion = chunk.gameVersion;
+            row.section = chunk.section;
+          }
+          return row;
+        }),
       );
     });
 
-    const counts = await db.execute(sql`
-      SELECT
-        (SELECT count(*)::int FROM document_chunks) AS rows,
-        (SELECT count(*)::int FROM document_chunks WHERE embedding IS NULL) AS nulls
-    `);
+    const counts = tableName === "app_corpus_chunks"
+      ? await db.execute(sql`
+          SELECT
+            (SELECT count(*)::int FROM app_corpus_chunks) AS rows,
+            (SELECT count(*)::int FROM app_corpus_chunks WHERE embedding IS NULL) AS nulls
+        `)
+      : await db.execute(sql`
+          SELECT
+            (SELECT count(*)::int FROM document_chunks) AS rows,
+            (SELECT count(*)::int FROM document_chunks WHERE embedding IS NULL) AS nulls
+        `);
     const rowCount = Number(counts.rows[0]?.rows ?? 0);
     const nullCount = Number(counts.rows[0]?.nulls ?? 0);
     const seconds = ((Date.now() - started) / 1000).toFixed(1);

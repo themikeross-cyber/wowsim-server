@@ -2,8 +2,9 @@ import "dotenv/config";
 import cors from "cors";
 import express from "express";
 import pg from "pg";
+import { answerQuestion, isGame } from "./ask.js";
 import { log } from "./logger.js";
-import { searchCorpus } from "./search.js";
+import { searchAppCorpus } from "./search.js";
 
 const { Pool } = pg;
 
@@ -15,6 +16,7 @@ const pool = new Pool({
 const app = express();
 
 app.use(cors({ origin: process.env.CLIENT_ORIGIN }));
+app.use(express.json());
 
 app.use((req, res, next) => {
   const method = req.method;
@@ -50,6 +52,8 @@ app.get("/api/health", async (_req, res) => {
 app.get("/api/search", async (req, res) => {
   const raw = req.query.q;
   const q = typeof raw === "string" ? raw.trim() : "";
+  const rawGame = req.query.game;
+  const game = typeof rawGame === "string" ? rawGame.trim() : "";
 
   if (!q) {
     res.status(400).json({ error: "Missing q" });
@@ -61,9 +65,14 @@ app.get("/api/search", async (req, res) => {
     return;
   }
 
+  if (!isGame(game)) {
+    res.status(400).json({ error: "Invalid game" });
+    return;
+  }
+
   try {
     const started = Date.now();
-    const results = await searchCorpus(pool, q, 3);
+    const results = await searchAppCorpus(pool, q, game, 3);
     const top = results[0];
     log.info("search_done", {
       ms: Math.round(Date.now() - started),
@@ -75,6 +84,54 @@ app.get("/api/search", async (req, res) => {
     log.error("request_failed", { route: "/api/search", message: err.message });
     res.status(500).json({ error: "Search failed" });
   }
+});
+
+app.post("/api/ask", async (req, res) => {
+  const started = Date.now();
+  const body = req.body ?? {};
+  const question = typeof body.question === "string" ? body.question.trim() : "";
+  const game = typeof body.game === "string" ? body.game.trim() : "";
+
+  function finish(status, payload) {
+    log.info("ask_request", {
+      route: "/api/ask",
+      game: isGame(game) ? game : null,
+      status,
+      ms: Math.round(Date.now() - started),
+    });
+    res.status(status).json(payload);
+  }
+
+  if (!question) {
+    finish(400, { error: "Missing question" });
+    return;
+  }
+
+  if (question.length > 500) {
+    finish(400, { error: "Question too long" });
+    return;
+  }
+
+  if (!isGame(game)) {
+    finish(400, { error: "Invalid game" });
+    return;
+  }
+
+  try {
+    const result = await answerQuestion(pool, question, game);
+    finish(200, result);
+  } catch {
+    finish(500, { error: "Ask failed" });
+  }
+});
+
+app.use((err, req, res, next) => {
+  if (err.type !== "entity.parse.failed") {
+    next(err);
+    return;
+  }
+  log.error("request_failed", { route: req.path, message: "Invalid JSON" });
+  res.status(400).json({ error: "Invalid JSON" });
 });
 
 app.use((err, req, res, _next) => {

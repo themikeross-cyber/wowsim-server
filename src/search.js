@@ -15,6 +15,18 @@ const searchSql = `
   LIMIT $2
 `;
 
+const appSearchSql = `
+  SELECT
+    source,
+    section,
+    content,
+    1 - (embedding <=> $1::vector) AS similarity
+  FROM app_corpus_chunks
+  WHERE game_version = $2
+  ORDER BY embedding <=> $1::vector
+  LIMIT $3
+`;
+
 let extractorPromise;
 
 function loadExtractor() {
@@ -56,7 +68,7 @@ function vectorFromTensor(tensor) {
   return embedding;
 }
 
-async function embedQuestion(question) {
+export async function embedQuestion(question) {
   const extractor = await loadExtractor();
   const tensor = await extractor(`${queryPrefix}${question}`, {
     pooling: "cls",
@@ -81,6 +93,31 @@ export async function searchCorpus(pool, question, limit = 3) {
   return rows.map((row) => ({
     source: row.source,
     chunkIndex: row.chunk_index,
+    content: row.content,
+    similarity: Number(row.similarity),
+  }));
+}
+
+export async function searchAppCorpus(pool, question, game, limit = 3) {
+  const embedding = await embedQuestion(question);
+
+  let rows;
+  try {
+    ({ rows } = await pool.query(appSearchSql, [
+      `[${embedding.join(",")}]`,
+      game,
+      limit,
+    ]));
+  } catch (error) {
+    if (error && typeof error === "object") {
+      error.searchDatabase = true;
+    }
+    throw error;
+  }
+
+  return rows.map((row) => ({
+    source: row.source,
+    section: row.section ?? "",
     content: row.content,
     similarity: Number(row.similarity),
   }));

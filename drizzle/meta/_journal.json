@@ -8,6 +8,13 @@
       "when": 1796585088383,
       "tag": "0000_powerful_mastermind",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796866237687,
+      "tag": "0001_app_corpus_chunks",
+      "breakpoints": true
     }
   ]
 }

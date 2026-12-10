@@ -1,6 +1,6 @@
 import "dotenv/config";
-import OpenAI from "openai";
 import pg from "pg";
+import { askModel, buildContext } from "../src/ask.js";
 import { log } from "../src/logger.js";
 import { searchCorpus } from "../src/search.js";
 
@@ -48,13 +48,8 @@ function formatSource(results) {
   return `Source: ${labels} - Match: ${match}`;
 }
 
-function buildContext(results) {
-  return results
-    .map(
-      (result, index) =>
-        `[${index + 1}] [${result.source} - ${result.chunkIndex}]: ${result.content}`,
-    )
-    .join("\n\n");
+function trailheadLabel(result) {
+  return `${result.source} - ${result.chunkIndex}`;
 }
 
 function splitUsed(answer) {
@@ -130,31 +125,6 @@ function citedResults(results, numbers) {
   return cited;
 }
 
-async function askModel(question, results) {
-  const client = new OpenAI({
-    apiKey: process.env.XAI_API_KEY,
-    baseURL: "https://api.x.ai/v1",
-  });
-
-  const completion = await client.chat.completions.create({
-    model: process.env.XAI_MODEL,
-    temperature: 0,
-    messages: [
-      { role: "system", content: instructions },
-      {
-        role: "user",
-        content: `${buildContext(results)}\n\nQuestion: ${question}`,
-      },
-    ],
-  });
-
-  const answer = completion.choices[0]?.message?.content;
-  if (typeof answer !== "string" || !answer.trim()) {
-    throw new Error("Empty answer");
-  }
-  return answer;
-}
-
 async function main() {
   const question = process.argv.slice(2).join(" ").trim();
   if (!question) {
@@ -219,7 +189,7 @@ async function main() {
 
     let answer;
     try {
-      answer = await askModel(question, results);
+      answer = await askModel(question, buildContext(results, trailheadLabel), instructions);
     } catch {
       log.info("ask_failed", {
         ms: Math.round(Date.now() - started),
