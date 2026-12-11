@@ -211,13 +211,50 @@ function sortCharacters(characters) {
   return characters;
 }
 
+function characterSlugFromHref(href) {
+  if (typeof href !== "string" || href.length === 0) return null;
+  const path = href.split("?")[0].split("#")[0];
+  const segments = path.split("/").filter((segment) => segment.length > 0);
+  const last = segments[segments.length - 1];
+  if (!last) return null;
+  try {
+    return decodeURIComponent(last);
+  } catch {
+    return last;
+  }
+}
+
+function titleCaseWord(word) {
+  if (typeof word !== "string" || word.length === 0) return "";
+  return word.charAt(0).toLocaleUpperCase("en-US") + word.slice(1).toLocaleLowerCase("en-US");
+}
+
+function isSingleWord(value) {
+  return value.length > 0 && !/\s/.test(value) && !value.includes("-");
+}
+
+function foreverDisplayName(character, characterSlug) {
+  const rawName = typeof character?.name === "string" ? character.name.trim() : "";
+  const surname = typeof character?.surname === "string" ? character.surname.trim() : "";
+  if (surname) {
+    const first = rawName.split(/\s+/)[0] || "";
+    const last = surname.split(/\s+/).filter(Boolean).map(titleCaseWord).join(" ");
+    return [titleCaseWord(first), last].filter(Boolean).join(" ");
+  }
+  if (!isSingleWord(rawName) || typeof characterSlug !== "string") return character?.name;
+  const parts = characterSlug.split(/[-\s]+/).filter((part) => part.length > 0);
+  if (parts.length >= 2 && parts[parts.length - 1] === "forever") parts.pop();
+  if (parts.length < 2) return character?.name;
+  return parts.map(titleCaseWord).join(" ");
+}
+
 export function mapUserCharacters(payload, region, game) {
   const accounts = Array.isArray(payload?.wow_accounts) ? payload.wow_accounts : [];
   const characters = [];
   for (const account of accounts) {
     const list = Array.isArray(account?.characters) ? account.characters : [];
     for (const character of list) {
-      characters.push({
+      const entry = {
         name: character?.name,
         realm: character?.realm?.name,
         realmSlug: character?.realm?.slug,
@@ -226,7 +263,13 @@ export function mapUserCharacters(payload, region, game) {
         faction: character?.faction?.name || null,
         region,
         game,
-      });
+      };
+      if (game === "forever") {
+        const characterSlug = characterSlugFromHref(character?.character?.href);
+        entry.characterSlug = characterSlug;
+        entry.name = foreverDisplayName(character, characterSlug);
+      }
+      characters.push(entry);
     }
   }
   return sortCharacters(characters);

@@ -88,7 +88,8 @@ function characterSlug(name) {
 }
 
 export function foreverSlug(name) {
-  const slug = name.trim().toLowerCase().replaceAll(" ", "-").replace(/-forever$/, "");
+  const slug = name.trim().toLowerCase().replace(/\s+/g, "-");
+  if (slug.includes("-")) return slug;
   return `${slug}-forever`;
 }
 

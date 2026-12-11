@@ -12,7 +12,10 @@ test("realm validation accepts Area 52 and still rejects invalid characters", ()
   assert.equal(validateCharacterQuery({ ...midnight, realm: "Area 52", name: "Hero52" }), "Invalid name");
 });
 
-test("foreverSlug appends -forever once", () => {
+test("foreverSlug keeps a hyphenated name and only suffixes a single word", () => {
+  assert.equal(foreverSlug("Digi Lightbringer"), "digi-lightbringer");
+  assert.equal(foreverSlug("  Digi   Lightbringer "), "digi-lightbringer");
+  assert.equal(foreverSlug("digi-lightbringer"), "digi-lightbringer");
   assert.equal(foreverSlug("Xaryu"), "xaryu-forever");
   assert.equal(foreverSlug("xaryu-forever"), "xaryu-forever");
   assert.equal(foreverSlug("Xaryu Forever"), "xaryu-forever");

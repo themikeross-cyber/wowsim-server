@@ -155,6 +155,61 @@ test("mapUserCharacters flattens accounts and sorts by level, then name", () => 
   assert.deepEqual(mapUserCharacters({}, "eu", "forever"), []);
 });
 
+test("forever characters keep the profile slug and show a two-word name", () => {
+  const characters = mapUserCharacters({
+    wow_accounts: [{
+      characters: [
+        {
+          name: "Digi",
+          level: 60,
+          realm: { name: "Netherwing", slug: "netherwing" },
+          playable_class: { name: "Paladin" },
+          faction: { name: "Alliance" },
+          character: {
+            href: "https://eu.api.blizzard.com/profile/wow/character/netherwing/digi-lightbringer?namespace=profile-forever-eu",
+          },
+        },
+        {
+          name: "Digi",
+          surname: "Dawnblade",
+          level: 60,
+          realm: { name: "Netherwing", slug: "netherwing" },
+          playable_class: { name: "Mage" },
+          faction: { name: "Horde" },
+          character: {
+            href: "https://eu.api.blizzard.com/profile/wow/character/netherwing/digi%2Ddawnblade?namespace=profile-forever-eu",
+          },
+        },
+        {
+          name: "Xaryu",
+          level: 70,
+          realm: { name: "Benediction", slug: "benediction" },
+          playable_class: { name: "Mage" },
+          faction: { name: "Horde" },
+          character: {
+            href: "https://us.api.blizzard.com/profile/wow/character/benediction/xaryu-forever?namespace=profile-forever-us",
+          },
+        },
+        {
+          name: "Solo",
+          level: 1,
+          realm: { name: "Area 52", slug: "area-52" },
+        },
+      ],
+    }],
+  }, "eu", "forever");
+
+  assert.deepEqual(characters.map((character) => [character.name, character.characterSlug, character.level]), [
+    ["Xaryu", "xaryu-forever", 70],
+    ["Digi Dawnblade", "digi-dawnblade", 60],
+    ["Digi Lightbringer", "digi-lightbringer", 60],
+    ["Solo", null, 1],
+  ]);
+  assert.equal(characters[2].realm, "Netherwing");
+  assert.equal(characters[2].className, "Paladin");
+  assert.equal(characters[2].game, "forever");
+});
+
 function jsonResponse(status, body) {
   return {
     status,
