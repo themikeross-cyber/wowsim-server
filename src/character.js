@@ -578,6 +578,15 @@ export function midnightTooltip(equipped) {
   return tooltip;
 }
 
+function integerList(values) {
+  const ids = [];
+  for (const value of values ?? []) {
+    const id = finiteNumber(value);
+    if (id != null) ids.push(Math.round(id));
+  }
+  return ids;
+}
+
 function mapItems(equipment, game) {
   const found = {};
   for (const equipped of equipment?.equipped_items ?? []) {
@@ -591,6 +600,14 @@ function mapItems(equipment, game) {
     const itemLevel = finiteNumber(equipped?.level?.value);
     if (itemLevel != null) item.itemLevel = Math.round(itemLevel);
     item.itemId = Math.round(itemId);
+    const bonusIds = integerList(equipped?.bonus_list);
+    if (bonusIds.length > 0) item.bonusIds = bonusIds;
+    const enchantIds = integerList((equipped?.enchantments ?? []).map((enchantment) => enchantment?.enchantment_id));
+    if (enchantIds.length > 0) item.enchantIds = enchantIds;
+    const gemIds = integerList((equipped?.sockets ?? []).map((socket) => socket?.item?.id));
+    if (gemIds.length > 0) item.gemIds = gemIds;
+    const craftedStats = integerList((equipped?.modified_crafting_stat ?? []).map((stat) => stat?.id));
+    if (craftedStats.length > 0) item.craftedStats = craftedStats;
     const mediaId = finiteNumber(equipped?.media?.id) ?? itemId;
     item.iconId = Math.round(mediaId);
     const tooltip = game === "forever" ? foreverTooltip(equipped) : midnightTooltip(equipped);
@@ -603,6 +620,15 @@ function mapItems(equipment, game) {
     if (found[key]) items[key] = found[key];
   }
   return items;
+}
+
+function activeTalentLoadout(specializations) {
+  const activeName = specializations?.active_specialization?.name;
+  const active = (specializations?.specializations ?? [])
+    .find((entry) => entry?.specialization?.name === activeName);
+  const current = (active?.loadouts ?? []).find((loadout) => loadout?.is_active === true);
+  const code = current?.talent_loadout_code;
+  return typeof code === "string" && code.length > 0 ? code : null;
 }
 
 function mapSpecs(specializations, summary) {
@@ -637,10 +663,12 @@ function averageItemLevel(summary, items) {
   return Math.round(levels.reduce((sum, level) => sum + level, 0) / levels.length);
 }
 
-function buildCharacter(summary, equipment, statistics, specializations, media, name, game) {
+function buildCharacter(summary, equipment, statistics, specializations, media, name, game, region) {
   const className = summary?.character_class?.name ?? "";
   const { activeSpec, specs } = mapSpecs(specializations, summary);
   const items = mapItems(equipment, game);
+  const talentLoadout = activeTalentLoadout(specializations);
+  const realmName = summary?.realm?.name;
 
   return {
     name: summary?.name ?? name,
@@ -649,6 +677,10 @@ function buildCharacter(summary, equipment, statistics, specializations, media, 
     class: className,
     activeSpec,
     specs,
+    game,
+    region,
+    ...(typeof realmName === "string" && realmName ? { realm: realmName } : {}),
+    ...(talentLoadout ? { talentLoadout } : {}),
     averageItemLevel: averageItemLevel(summary, items),
     items,
     stats: game === "forever"
@@ -669,7 +701,7 @@ async function loadProfile(region, path, token, namespace, name, game) {
     profileGet(region, `${path}/character-media`, token, { namespace, notFound: "empty" }),
   ]);
 
-  const character = buildCharacter(summary, equipment, statistics, specializations, media, name, game);
+  const character = buildCharacter(summary, equipment, statistics, specializations, media, name, game, region);
   await addItemIcons(character.items, region, game, token);
   return character;
 }
@@ -695,6 +727,7 @@ async function loadCharacter({ region, realm, name, game }) {
   const path = `${realmSlug(realm)}/${characterSlug(name)}`;
   const character = await loadProfile(region, path, token, `profile-${region}`, name, "midnight");
   if (!character) throw new CharacterNotFound();
+  if (!character.realm) character.realm = realm;
   return character;
 }
 

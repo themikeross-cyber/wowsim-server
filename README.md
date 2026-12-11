@@ -11,25 +11,27 @@ WowSim is a World of Warcraft armory and sim companion. It has a Midnight armory
 ## Features
 
 - Character lookup for Midnight (region, realm, and name) and Forever (region and name): `GET /api/character`
+- SimulationCraft input profile for a fetched Midnight character, with no sim run: `GET /api/sim/profile`
 - Realm list, cached in memory for 24 hours: `GET /api/realms`
 - Semantic search over the game corpus: `GET /api/search`
 - Grounded Ask from that corpus, with a citation or a refusal: `POST /api/ask`
 
 ## API reference
 
-`game` on search and ask must be exactly `forever` or `midnight`. On character lookup it is lowercased, and it defaults to `midnight` when omitted. `region` is `us` or `eu`.
+`game` on search and ask must be exactly `forever` or `midnight`. On character lookup and the sim profile route it is lowercased, and it defaults to `midnight` when omitted. The sim profile route accepts only `midnight`. `region` is `us` or `eu`.
 
 | Method | Path | Parameters | Success | Errors |
 | --- | --- | --- | --- | --- |
 | GET | `/api/health` | None | `200` `{ status: "ok", db: "ok", simc }` | `503` `{ status: "ok", db: "error", simc }` |
 | GET | `/api/search` | Query `q` (required, trimmed, at most 500 characters) and `game` (`forever` or `midnight`) | `200` `{ results }`. Up to 3 rows from `app_corpus_chunks` for that game. Each result is `{ source, section, content, similarity }`. | `400` `{ error: "Missing q" }`, `{ error: "Question too long" }`, or `{ error: "Invalid game" }`. `500` `{ error: "Search failed" }` |
 | POST | `/api/ask` | JSON body `question` (required, trimmed, at most 500 characters) and `game` (`forever` or `midnight`) | `200` `{ answer, source }`. `source` is `{ document, section }` from the cited excerpt, or `null`. If the corpus has no answer, `answer` is exactly `I don't know` and `source` is `null`. | `400` `{ error: "Missing question" }`, `{ error: "Question too long" }`, `{ error: "Invalid game" }`, or `{ error: "Invalid JSON" }`. `500` `{ error: "Ask failed" }` |
-| GET | `/api/character` | Query `region` (`us` or `eu`), `realm` (required for Midnight), `name`, and `game` (`forever` or `midnight`, default `midnight`) | `200` character JSON: `name`, `level`, `race`, `class`, `activeSpec`, `specs`, `averageItemLevel`, `items`, `stats`, `renderUrl` | `400` `{ error }` with `Invalid region`, `Invalid game`, `Missing realm`, `Invalid realm`, `Missing name`, or `Invalid name`. `404` `{ error: "Character not found" }`. `501` `{ error: "Forever character lookup isn't available yet" }`. `502` `{ error: "Blizzard request failed" }` |
+| GET | `/api/character` | Query `region` (`us` or `eu`), `realm` (required for Midnight), `name`, and `game` (`forever` or `midnight`, default `midnight`) | `200` character JSON: `name`, `level`, `race`, `class`, `activeSpec`, `specs`, `game`, `region`, `realm`, `talentLoadout`, `averageItemLevel`, `items`, `stats`, `renderUrl` | `400` `{ error }` with `Invalid region`, `Invalid game`, `Missing realm`, `Invalid realm`, `Missing name`, or `Invalid name`. `404` `{ error: "Character not found" }`. `501` `{ error: "Forever character lookup isn't available yet" }`. `502` `{ error: "Blizzard request failed" }` |
+| GET | `/api/sim/profile` | Query `region` (`us` or `eu`), `realm` (required), `name`, and `game` (`midnight` only, default `midnight`). Same `realm` and `name` rules as character lookup. | `200` `text/plain` SimulationCraft profile. No sim is run. | `400` `{ error }` with `Invalid region`, `Invalid game`, `Missing realm`, `Invalid realm`, `Missing name`, or `Invalid name`. `404` `{ error: "Character not found" }`. `502` `{ error: "Missing talent loadout" }` or `{ error: "Blizzard request failed" }` |
 | GET | `/api/realms` | Query `region` (`us` or `eu`) | `200` `{ realms: [{ name, slug }] }`, sorted by name. A successful list is cached per region for 24 hours. | `400` `{ error: "Invalid region" }`. `502` `{ error: "Realm list isn't available right now" }` |
 
 Midnight `realm` and `name` must be shorter than 50 characters and may contain Unicode letters, spaces, hyphens, and apostrophes. Forever lookup does not use `realm`.
 
-`items` is keyed by slot, in this order, and empty slots are omitted: `head`, `neck`, `shoulders`, `back`, `chest`, `wrist`, `hands`, `waist`, `legs`, `feet`, `ring1`, `ring2`, `trinket1`, `trinket2`, `mainHand`, `offHand`. Each item has `name`, `quality`, `itemLevel`, and `itemId`, plus `iconUrl` when Blizzard returns an icon. Midnight `stats` can include `health`, `primary` (`name` and `value`), `stamina`, `crit`, `haste`, `mastery`, and `versatility`. Forever `stats` can include `health`, `strength`, `agility`, `intellect`, `stamina`, `attackPower`, `spellPower`, `crit`, and `hit`. A field is present only when Blizzard returned it.
+`items` is keyed by slot, in this order, and empty slots are omitted: `head`, `neck`, `shoulders`, `back`, `chest`, `wrist`, `hands`, `waist`, `legs`, `feet`, `ring1`, `ring2`, `trinket1`, `trinket2`, `mainHand`, `offHand`. Each item has `name`, `quality`, `itemLevel`, and `itemId`, plus `iconUrl` when Blizzard returns an icon. Midnight items also include `bonusIds`, `enchantIds`, `gemIds`, and `craftedStats` when the equipment payload has them. `realm` is the realm name from the profile, or the query realm when that name is missing. `talentLoadout` is the active spec's active loadout code. Midnight `stats` can include `health`, `primary` (`name` and `value`), `stamina`, `crit`, `haste`, `mastery`, and `versatility`. Forever `stats` can include `health`, `strength`, `agility`, `intellect`, `stamina`, `attackPower`, `spellPower`, `crit`, and `hit`. `game` and `region` come from the request. Every other field is present only when Blizzard returned it.
 
 A request body that is not JSON gets `400` `{ error: "Invalid JSON" }`. Any other unhandled error gets `500` `{ error: "Internal server error" }`.
 

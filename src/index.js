@@ -7,6 +7,7 @@ import { BlizzardFailure, CharacterNotFound, ForeverUnavailable, fetchCharacter,
 import { log } from "./logger.js";
 import { searchAppCorpus } from "./search.js";
 import { getSimcVersion } from "./simc.js";
+import { buildSimcProfile, SimcProfileError } from "./simcProfile.js";
 
 const { Pool } = pg;
 
@@ -179,6 +180,59 @@ app.get("/api/character", async (req, res) => {
   } catch (error) {
     if (error instanceof ForeverUnavailable) {
       finish(501, { error: "Forever character lookup isn't available yet" });
+      return;
+    }
+    if (error instanceof CharacterNotFound) {
+      finish(404, { error: "Character not found" });
+      return;
+    }
+    if (error instanceof BlizzardFailure) {
+      finish(502, { error: "Blizzard request failed" });
+      return;
+    }
+    finish(502, { error: "Blizzard request failed" });
+  }
+});
+
+app.get("/api/sim/profile", async (req, res) => {
+  const started = Date.now();
+  const region = typeof req.query.region === "string" ? req.query.region.trim().toLowerCase() : "";
+  const realm = typeof req.query.realm === "string" ? req.query.realm.trim() : "";
+  const name = typeof req.query.name === "string" ? req.query.name.trim() : "";
+  const rawGame = typeof req.query.game === "string" ? req.query.game.trim().toLowerCase() : "";
+  const game = rawGame || "midnight";
+
+  function finish(status, payload, asText = false) {
+    log.info("sim_profile_request", {
+      route: "/api/sim/profile",
+      region: isRegion(region) ? region : null,
+      status,
+      ms: Math.round(Date.now() - started),
+    });
+    if (asText) {
+      res.status(status).type("text/plain; charset=utf-8").send(payload);
+      return;
+    }
+    res.status(status).json(payload);
+  }
+
+  if (game !== "midnight") {
+    finish(400, { error: "Invalid game" });
+    return;
+  }
+
+  const invalid = validateCharacterQuery({ region, realm, name, game });
+  if (invalid) {
+    finish(400, { error: invalid });
+    return;
+  }
+
+  try {
+    const character = await fetchCharacter({ region, realm, name, game });
+    finish(200, buildSimcProfile(character), true);
+  } catch (error) {
+    if (error instanceof SimcProfileError) {
+      finish(error.status, { error: error.message });
       return;
     }
     if (error instanceof CharacterNotFound) {
