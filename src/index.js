@@ -3,7 +3,7 @@ import cors from "cors";
 import { drizzle } from "drizzle-orm/node-postgres";
 import express from "express";
 import pg from "pg";
-import { answerQuestion, isGame } from "./ask.js";
+import { handleAsk, isGame } from "./ask.js";
 import { clearSessionCookie, deleteSession, handleDeleteAccount, readSessionUser, setSessionCookie, startAuthCleanup } from "./auth.js";
 import {
   battlenetAppUrl,
@@ -433,43 +433,8 @@ app.get("/api/search", async (req, res) => {
   }
 });
 
-app.post("/api/ask", async (req, res) => {
-  const started = Date.now();
-  const body = req.body ?? {};
-  const question = typeof body.question === "string" ? body.question.trim() : "";
-  const game = typeof body.game === "string" ? body.game.trim() : "";
-
-  function finish(status, payload) {
-    log.info("ask_request", {
-      route: "/api/ask",
-      game: isGame(game) ? game : null,
-      status,
-      ms: Math.round(Date.now() - started),
-    });
-    res.status(status).json(payload);
-  }
-
-  if (!question) {
-    finish(400, { error: "Missing question" });
-    return;
-  }
-
-  if (question.length > 500) {
-    finish(400, { error: "Question too long" });
-    return;
-  }
-
-  if (!isGame(game)) {
-    finish(400, { error: "Invalid game" });
-    return;
-  }
-
-  try {
-    const result = await answerQuestion(pool, question, game);
-    finish(200, result);
-  } catch {
-    finish(500, { error: "Ask failed" });
-  }
+app.post("/api/ask", (req, res) => {
+  handleAsk(pool, req, res);
 });
 
 app.get("/api/character", async (req, res) => {
