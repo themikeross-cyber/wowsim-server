@@ -407,7 +407,178 @@ const slotOrder = [
   "offHand",
 ];
 
-function mapItems(equipment) {
+function displayText(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : "";
+}
+
+function assignTooltip(tooltip, key, value) {
+  if (value == null || value === "") return;
+  if (Array.isArray(value) && value.length === 0) return;
+  tooltip[key] = value;
+}
+
+function tooltipStats(equipped) {
+  const stats = [];
+  for (const stat of equipped?.stats ?? []) {
+    if (stat?.is_equip_bonus) continue;
+    const name = displayText(stat?.type?.name);
+    const shown = displayText(stat?.display?.display_string);
+    const amount = finiteNumber(stat?.value);
+    const value = shown || (name && amount != null ? `+${Math.round(amount)} ${name}` : "");
+    if (!name || !value) continue;
+    stats.push({ name, value });
+  }
+  return stats;
+}
+
+function tooltipSpells(equipped) {
+  const spells = [];
+  const seen = new Set();
+  function add(description, name) {
+    if (!description || seen.has(description)) return;
+    seen.add(description);
+    const spell = {};
+    if (name) spell.name = name;
+    spell.description = description;
+    spells.push(spell);
+  }
+
+  for (const spell of equipped?.spells ?? []) {
+    add(displayText(spell?.description), displayText(spell?.spell?.name));
+  }
+  for (const stat of equipped?.stats ?? []) {
+    if (!stat?.is_equip_bonus) continue;
+    add(displayText(stat?.display?.display_string), "");
+  }
+  return spells;
+}
+
+function tooltipSockets(equipped) {
+  const sockets = [];
+  for (const socket of equipped?.sockets ?? []) {
+    const entry = {};
+    const type = displayText(socket?.socket_type?.name);
+    const gem = displayText(socket?.item?.name);
+    const effect = displayText(socket?.display_string);
+    if (type) entry.type = type;
+    if (gem) entry.gem = gem;
+    if (effect) entry.effect = effect;
+    if (Object.keys(entry).length > 0) sockets.push(entry);
+  }
+  return sockets;
+}
+
+function tooltipSet(equipped) {
+  const source = equipped?.set;
+  if (!source) return null;
+  const set = {};
+  const name = displayText(source?.item_set?.name);
+  if (name) set.name = name;
+
+  const pieces = [];
+  for (const piece of source?.items ?? []) {
+    const pieceName = displayText(piece?.item?.name);
+    if (!pieceName) continue;
+    const entry = { name: pieceName };
+    if (typeof piece?.is_equipped === "boolean") entry.equipped = piece.is_equipped;
+    pieces.push(entry);
+  }
+  if (pieces.length > 0) set.pieces = pieces;
+
+  const bonuses = [];
+  for (const effect of source?.effects ?? []) {
+    const description = displayText(effect?.display_string);
+    if (!description) continue;
+    const bonus = { description };
+    const requiredCount = finiteNumber(effect?.required_count);
+    if (requiredCount != null) bonus.requiredCount = Math.round(requiredCount);
+    if (typeof effect?.is_active === "boolean") bonus.active = effect.is_active;
+    bonuses.push(bonus);
+  }
+  if (bonuses.length > 0) set.bonuses = bonuses;
+  return Object.keys(set).length > 0 ? set : null;
+}
+
+function tooltipSellPrice(price) {
+  if (!price || typeof price !== "object") return null;
+  const sellPrice = {};
+  const value = finiteNumber(price.value);
+  if (value != null) sellPrice.value = Math.round(value);
+  const gold = displayText(price.display_strings?.gold);
+  const silver = displayText(price.display_strings?.silver);
+  const copper = displayText(price.display_strings?.copper);
+  if (gold) sellPrice.gold = gold;
+  if (silver) sellPrice.silver = silver;
+  if (copper) sellPrice.copper = copper;
+  return Object.keys(sellPrice).length > 0 ? sellPrice : null;
+}
+
+function tooltipWeapon(equipped) {
+  const weapon = equipped?.weapon;
+  if (!weapon) return {};
+  const details = {};
+  const min = finiteNumber(weapon.damage?.min_value);
+  const max = finiteNumber(weapon.damage?.max_value);
+  if (min != null && max != null) details.damage = { min: Math.round(min), max: Math.round(max) };
+  const speed = finiteNumber(weapon.attack_speed?.value);
+  if (speed != null) details.speed = speed >= 100 ? Math.round(speed / 10) / 100 : Math.round(speed * 100) / 100;
+  const dps = finiteNumber(weapon.dps?.value);
+  if (dps != null) details.dps = Math.round(dps * 100) / 100;
+  return details;
+}
+
+function tooltipBase(equipped) {
+  const tooltip = {};
+  assignTooltip(tooltip, "quality", displayText(equipped?.quality?.name));
+  const itemLevel = finiteNumber(equipped?.level?.value);
+  if (itemLevel != null) assignTooltip(tooltip, "itemLevel", Math.round(itemLevel));
+  assignTooltip(tooltip, "binding", displayText(equipped?.binding?.name));
+  assignTooltip(tooltip, "itemClass", displayText(equipped?.item_class?.name));
+  if (equipped?.is_subclass_hidden !== true) {
+    assignTooltip(tooltip, "itemSubclass", displayText(equipped?.item_subclass?.name));
+  }
+  const armor = finiteNumber(equipped?.armor?.value);
+  if (armor != null && armor > 0) assignTooltip(tooltip, "armor", Math.round(armor));
+  assignTooltip(tooltip, "stats", tooltipStats(equipped));
+  const weapon = tooltipWeapon(equipped);
+  assignTooltip(tooltip, "damage", weapon.damage);
+  assignTooltip(tooltip, "speed", weapon.speed);
+  assignTooltip(tooltip, "dps", weapon.dps);
+  assignTooltip(tooltip, "durability", displayText(equipped?.durability?.display_string));
+  const requiredLevel = finiteNumber(equipped?.requirements?.level?.value);
+  if (requiredLevel != null) assignTooltip(tooltip, "requiredLevel", Math.round(requiredLevel));
+  return tooltip;
+}
+
+export function foreverTooltip(equipped) {
+  const tooltip = tooltipBase(equipped);
+  assignTooltip(tooltip, "set", tooltipSet(equipped));
+  const enchant = (equipped?.enchantments ?? [])
+    .map((enchantment) => displayText(enchantment?.display_string))
+    .filter(Boolean);
+  if (enchant.length > 0) assignTooltip(tooltip, "enchant", enchant.join("\n"));
+  assignTooltip(tooltip, "sockets", tooltipSockets(equipped));
+  assignTooltip(tooltip, "spells", tooltipSpells(equipped));
+  const price = equipped?.sell_price;
+  const copper = finiteNumber(price);
+  assignTooltip(tooltip, "sellPrice", copper != null ? { value: Math.round(copper) } : tooltipSellPrice(price));
+  return tooltip;
+}
+
+export function midnightTooltip(equipped) {
+  const tooltip = tooltipBase(equipped);
+  assignTooltip(tooltip, "set", tooltipSet(equipped));
+  const enchant = (equipped?.enchantments ?? [])
+    .map((enchantment) => displayText(enchantment?.display_string))
+    .filter(Boolean);
+  if (enchant.length > 0) assignTooltip(tooltip, "enchant", enchant.join("\n"));
+  assignTooltip(tooltip, "sockets", tooltipSockets(equipped));
+  assignTooltip(tooltip, "spells", tooltipSpells(equipped));
+  assignTooltip(tooltip, "sellPrice", tooltipSellPrice(equipped?.sell_price));
+  return tooltip;
+}
+
+function mapItems(equipment, game) {
   const found = {};
   for (const equipped of equipment?.equipped_items ?? []) {
     const key = slotNames[equipped?.slot?.type];
@@ -422,6 +593,8 @@ function mapItems(equipment) {
     item.itemId = Math.round(itemId);
     const mediaId = finiteNumber(equipped?.media?.id) ?? itemId;
     item.iconId = Math.round(mediaId);
+    const tooltip = game === "forever" ? foreverTooltip(equipped) : midnightTooltip(equipped);
+    if (Object.keys(tooltip).length > 0) item.tooltip = tooltip;
     found[key] = item;
   }
 
@@ -467,7 +640,7 @@ function averageItemLevel(summary, items) {
 function buildCharacter(summary, equipment, statistics, specializations, media, name, game) {
   const className = summary?.character_class?.name ?? "";
   const { activeSpec, specs } = mapSpecs(specializations, summary);
-  const items = mapItems(equipment);
+  const items = mapItems(equipment, game);
 
   return {
     name: summary?.name ?? name,
