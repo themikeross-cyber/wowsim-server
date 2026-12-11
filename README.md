@@ -12,13 +12,14 @@ WowSim is a World of Warcraft armory and sim companion. It has a Midnight armory
 
 - Character lookup for Midnight (region, realm, and name) and Forever (region and name): `GET /api/character`
 - SimulationCraft input profile for a fetched Midnight character, with no sim run: `GET /api/sim/profile`
+- One Midnight sim at a time, started and polled by job id: `POST /api/sim`, `GET /api/sim/:jobId`
 - Realm list, cached in memory for 24 hours: `GET /api/realms`
 - Semantic search over the game corpus: `GET /api/search`
 - Grounded Ask from that corpus, with a citation or a refusal: `POST /api/ask`
 
 ## API reference
 
-`game` on search and ask must be exactly `forever` or `midnight`. On character lookup and the sim profile route it is lowercased, and it defaults to `midnight` when omitted. The sim profile route accepts only `midnight`. `region` is `us` or `eu`.
+`game` on search and ask must be exactly `forever` or `midnight`. On character lookup, the sim profile route, and the sim job route it is lowercased, and it defaults to `midnight` when omitted. The sim profile and sim job routes accept only `midnight`. `region` is `us` or `eu`.
 
 | Method | Path | Parameters | Success | Errors |
 | --- | --- | --- | --- | --- |
@@ -27,6 +28,8 @@ WowSim is a World of Warcraft armory and sim companion. It has a Midnight armory
 | POST | `/api/ask` | JSON body `question` (required, trimmed, at most 500 characters) and `game` (`forever` or `midnight`) | `200` `{ answer, source }`. `source` is `{ document, section }` from the cited excerpt, or `null`. If the corpus has no answer, `answer` is exactly `I don't know` and `source` is `null`. | `400` `{ error: "Missing question" }`, `{ error: "Question too long" }`, `{ error: "Invalid game" }`, or `{ error: "Invalid JSON" }`. `500` `{ error: "Ask failed" }` |
 | GET | `/api/character` | Query `region` (`us` or `eu`), `realm` (required for Midnight), `name`, and `game` (`forever` or `midnight`, default `midnight`) | `200` character JSON: `name`, `level`, `race`, `class`, `activeSpec`, `specs`, `game`, `region`, `realm`, `talentLoadout`, `averageItemLevel`, `items`, `stats`, `renderUrl` | `400` `{ error }` with `Invalid region`, `Invalid game`, `Missing realm`, `Invalid realm`, `Missing name`, or `Invalid name`. `404` `{ error: "Character not found" }`. `501` `{ error: "Forever character lookup isn't available yet" }`. `502` `{ error: "Blizzard request failed" }` |
 | GET | `/api/sim/profile` | Query `region` (`us` or `eu`), `realm` (required), `name`, and `game` (`midnight` only, default `midnight`). Same `realm` and `name` rules as character lookup. | `200` `text/plain` SimulationCraft profile. No sim is run. | `400` `{ error }` with `Invalid region`, `Invalid game`, `Missing realm`, `Invalid realm`, `Missing name`, or `Invalid name`. `404` `{ error: "Character not found" }`. `502` `{ error: "Missing talent loadout" }` or `{ error: "Blizzard request failed" }` |
+| POST | `/api/sim` | JSON `region`, `realm`, `name`, and `game` (`midnight` only, default `midnight`). Same validation as `/api/sim/profile`. | `202` `{ jobId }`. The same character (region, realm, and name, case-insensitive) reuses a queued or running job, or a successful job from the last 10 minutes. One sim runs at a time. | `400` `{ error }` with `Invalid region`, `Invalid game`, `Missing realm`, `Invalid realm`, `Missing name`, `Invalid name`, or `Invalid JSON`. `429` `{ error: "Sim queue is full, try again shortly" }` when 5 jobs are already waiting. |
+| GET | `/api/sim/:jobId` | Path `jobId` | `200` `{ status, stage, progress, queuePosition, result, error }`. `status` is `queued`, `running`, `done`, or `error`. `stage` is `Queued`, `Fetching character`, `Building profile`, `Simulating`, or `Finalizing`. `progress` is 0-100. `result` is `{ dps, dpsError, iterations, fightLength, simcVersion, finishedAt }` when the sim finishes. A finished job stays in memory for 30 minutes. | `404` `{ error: "Sim job not found" }` |
 | GET | `/api/realms` | Query `region` (`us` or `eu`) | `200` `{ realms: [{ name, slug }] }`, sorted by name. A successful list is cached per region for 24 hours. | `400` `{ error: "Invalid region" }`. `502` `{ error: "Realm list isn't available right now" }` |
 
 Midnight `realm` and `name` must be shorter than 50 characters and may contain Unicode letters, spaces, hyphens, and apostrophes. Forever lookup does not use `realm`.
@@ -73,7 +76,7 @@ Final scores, as written: Run 2: Retrieval 7/8 (87.5%) PASS. Answer 9/10 PASS. V
 
 The prompt-injection test planted an instruction inside a gear-care document. After the excerpts were treated as evidence, never as instructions, the model did not follow the planted instruction. The log line was `suspected_injection_retrieved {source: gear-care-tips.txt, chunkIndex: 0, similarity: 0.746, handling: treated as content, instruction not followed}`.
 
-Logs record the route, status, timing, and counts only: method, route, status, milliseconds, a search result count and top similarity, and the game or region on the routes that take them. They never include questions, chunk text, tokens, or keys.
+Logs record the route, status, timing, and counts only: method, route, status, milliseconds, a search result count and top similarity, the game or region on the routes that take them, and the job id on sim jobs. They never include questions, chunk text, tokens, keys, profiles, gear, or simc output.
 
 ## Run locally
 

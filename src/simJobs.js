@@ -1,0 +1,279 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { BlizzardFailure, CharacterNotFound, fetchCharacter } from "./character.js";
+import { buildSimcProfile, SimcProfileError } from "./simcProfile.js";
+
+const waitingLimit = 5;
+const reuseMs = 10 * 60 * 1000;
+const expireMs = 30 * 60 * 1000;
+const simTimeoutMs = 120 * 1000;
+
+export class SimQueueFullError extends Error {
+  constructor() {
+    super("Sim queue is full, try again shortly");
+    this.name = "SimQueueFullError";
+    this.status = 429;
+  }
+}
+
+class SimTimeoutError extends Error {
+  constructor() {
+    super("Sim timed out");
+    this.name = "SimTimeoutError";
+  }
+}
+
+function finiteNumber(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+export function parseProgress(text) {
+  const matches = [...String(text ?? "").matchAll(/(\d+)\s*\/\s*(\d+)/g)];
+  if (matches.length === 0) return null;
+  const last = matches[matches.length - 1];
+  const current = Number(last[1]);
+  const total = Number(last[2]);
+  if (!Number.isFinite(current) || !Number.isFinite(total) || total <= 0) return null;
+  return Math.min(100, Math.max(0, Math.round((current / total) * 100)));
+}
+
+export function parseSimcReport(report) {
+  const players = report?.sim?.players;
+  const player = Array.isArray(players) ? players[0] : null;
+  const dps = player?.collected_data?.dps;
+  const mean = finiteNumber(dps?.mean);
+  const dpsError = finiteNumber(dps?.mean_std_dev);
+  if (mean == null || dpsError == null) return null;
+  const iterations = finiteNumber(report?.sim?.options?.iterations) ?? finiteNumber(dps?.count);
+  const fightLength = finiteNumber(player?.collected_data?.fight_length?.mean);
+  const version = report?.version;
+  return {
+    dps: mean,
+    dpsError,
+    iterations: iterations == null ? null : Math.round(iterations),
+    fightLength,
+    simcVersion: typeof version === "string" && version ? version : null,
+  };
+}
+
+function safeJobError(error) {
+  if (error instanceof CharacterNotFound) return "Character not found";
+  if (error instanceof BlizzardFailure) return "Blizzard request failed";
+  if (error instanceof SimcProfileError && error.message === "Missing talent loadout") {
+    return "Missing talent loadout";
+  }
+  if (error instanceof SimTimeoutError) return "Sim timed out";
+  return "Sim failed";
+}
+
+function characterKey(region, realm, name) {
+  return `${region}\n${realm}\n${name}`.toLowerCase();
+}
+
+async function removeTemp(path) {
+  try {
+    await rm(path, { force: true });
+  } catch {
+    // The process may still be exiting. The client still gets the safe job error.
+  }
+}
+
+export function runSimcProfile(profileText, onProgress) {
+  const id = randomUUID();
+  const profilePath = join(tmpdir(), `wowsim-${id}.simc`);
+  const jsonPath = join(tmpdir(), `wowsim-${id}.json`);
+
+  return (async () => {
+    await writeFile(profilePath, profileText, "utf8");
+    await new Promise((resolve, reject) => {
+      const child = spawn("simc", [
+        profilePath,
+        "iterations=1000",
+        "threads=1",
+        `json2=${jsonPath}`,
+      ], { shell: false, windowsHide: true });
+      let settled = false;
+      let pending = "";
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        fn(value);
+      };
+      const timer = setTimeout(() => {
+        child.kill();
+        finish(reject, new SimTimeoutError());
+      }, simTimeoutMs);
+      const takeProgress = (chunk) => {
+        pending = `${pending}${chunk}`.slice(-200);
+        const progress = parseProgress(pending);
+        if (progress != null) onProgress(progress);
+      };
+      child.stdout.on("data", takeProgress);
+      child.stderr.on("data", takeProgress);
+      child.on("error", () => finish(reject, new Error("Sim failed")));
+      child.on("close", (code) => {
+        if (code === 0) finish(resolve, undefined);
+        else finish(reject, new Error("Sim failed"));
+      });
+    });
+    return JSON.parse(await readFile(jsonPath, "utf8"));
+  })().finally(() => Promise.all([removeTemp(profilePath), removeTemp(jsonPath)]));
+}
+
+export function createSimJobs({
+  fetchCharacter: loadCharacter,
+  buildSimcProfile: buildProfile,
+  runSimulation,
+  now = () => Date.now(),
+} = {}) {
+  const jobs = new Map();
+  const waiting = [];
+  let activeId = null;
+
+  function purge(at) {
+    for (const [id, job] of jobs) {
+      if (job.finishedAtMs != null && at - job.finishedAtMs >= expireMs) jobs.delete(id);
+    }
+  }
+
+  function queuePosition(job) {
+    if (job.status === "running") return 0;
+    if (job.status === "queued") {
+      const index = waiting.indexOf(job.id);
+      return index === -1 ? null : index + 1;
+    }
+    return null;
+  }
+
+  function view(job) {
+    return {
+      status: job.status,
+      stage: job.stage,
+      progress: job.progress,
+      queuePosition: queuePosition(job),
+      result: job.result,
+      error: job.error,
+    };
+  }
+
+  function findReusable(key, at) {
+    let recent = null;
+    for (const job of jobs.values()) {
+      if (job.key !== key) continue;
+      if (job.status === "queued" || job.status === "running") return job;
+      if (
+        job.status === "done"
+        && job.finishedAtMs != null
+        && at - job.finishedAtMs <= reuseMs
+        && (recent == null || job.finishedAtMs > recent.finishedAtMs)
+      ) {
+        recent = job;
+      }
+    }
+    return recent;
+  }
+
+  function pump() {
+    if (activeId) return;
+    const nextId = waiting.shift();
+    if (!nextId) return;
+    const job = jobs.get(nextId);
+    if (!job || job.status !== "queued") {
+      pump();
+      return;
+    }
+    activeId = job.id;
+    runJob(job).finally(() => {
+      if (activeId === job.id) activeId = null;
+      pump();
+    });
+  }
+
+  async function runJob(job) {
+    job.status = "running";
+    job.stage = "Fetching character";
+    try {
+      const character = await loadCharacter({
+        region: job.region,
+        realm: job.realm,
+        name: job.name,
+        game: job.game,
+      });
+      job.stage = "Building profile";
+      const profile = buildProfile(character);
+      job.stage = "Simulating";
+      const report = await runSimulation(profile, (progress) => {
+        if (job.status === "running" && job.stage === "Simulating" && progress > job.progress) {
+          job.progress = progress;
+        }
+      });
+      job.stage = "Finalizing";
+      const parsed = parseSimcReport(report);
+      if (!parsed) throw new Error("Sim failed");
+      job.result = { ...parsed, finishedAt: new Date(now()).toISOString() };
+      job.status = "done";
+      job.progress = 100;
+      job.error = null;
+      job.finishedAtMs = now();
+    } catch (error) {
+      job.status = "error";
+      job.error = safeJobError(error);
+      job.result = null;
+      job.finishedAtMs = now();
+    }
+  }
+
+  return {
+    enqueue(input) {
+      const at = now();
+      purge(at);
+      const key = characterKey(input.region, input.realm, input.name);
+      const existing = findReusable(key, at);
+      if (existing) return { jobId: existing.id };
+      if (waiting.length >= waitingLimit) throw new SimQueueFullError();
+      const job = {
+        id: randomUUID(),
+        key,
+        region: input.region,
+        realm: input.realm,
+        name: input.name,
+        game: input.game,
+        status: "queued",
+        stage: "Queued",
+        progress: 0,
+        result: null,
+        error: null,
+        finishedAtMs: null,
+      };
+      jobs.set(job.id, job);
+      waiting.push(job.id);
+      pump();
+      return { jobId: job.id };
+    },
+    get(id) {
+      const at = now();
+      purge(at);
+      const job = jobs.get(id);
+      if (!job) return null;
+      return { region: job.region, body: view(job) };
+    },
+  };
+}
+
+const simJobs = createSimJobs({
+  fetchCharacter,
+  buildSimcProfile,
+  runSimulation: runSimcProfile,
+});
+
+export function startSim(input) {
+  return simJobs.enqueue(input);
+}
+
+export function getSimJob(id) {
+  return simJobs.get(id);
+}

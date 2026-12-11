@@ -7,6 +7,7 @@ import { BlizzardFailure, CharacterNotFound, ForeverUnavailable, fetchCharacter,
 import { log } from "./logger.js";
 import { searchAppCorpus } from "./search.js";
 import { getSimcVersion } from "./simc.js";
+import { getSimJob, SimQueueFullError, startSim } from "./simJobs.js";
 import { buildSimcProfile, SimcProfileError } from "./simcProfile.js";
 
 const { Pool } = pg;
@@ -245,6 +246,69 @@ app.get("/api/sim/profile", async (req, res) => {
     }
     finish(502, { error: "Blizzard request failed" });
   }
+});
+
+app.post("/api/sim", (req, res) => {
+  const started = Date.now();
+  const body = req.body ?? {};
+  const region = typeof body.region === "string" ? body.region.trim().toLowerCase() : "";
+  const realm = typeof body.realm === "string" ? body.realm.trim() : "";
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  const rawGame = typeof body.game === "string" ? body.game.trim().toLowerCase() : "";
+  const game = rawGame || "midnight";
+
+  function finish(status, payload, jobId = null) {
+    log.info("sim_request", {
+      route: "/api/sim",
+      region: isRegion(region) ? region : null,
+      status,
+      ms: Math.round(Date.now() - started),
+      jobId,
+    });
+    res.status(status).json(payload);
+  }
+
+  if (game !== "midnight") {
+    finish(400, { error: "Invalid game" });
+    return;
+  }
+
+  const invalid = validateCharacterQuery({ region, realm, name, game });
+  if (invalid) {
+    finish(400, { error: invalid });
+    return;
+  }
+
+  try {
+    const { jobId } = startSim({ region, realm, name, game });
+    finish(202, { jobId }, jobId);
+  } catch (error) {
+    if (error instanceof SimQueueFullError) {
+      finish(429, { error: error.message });
+      return;
+    }
+    finish(500, { error: "Internal server error" });
+  }
+});
+
+app.get("/api/sim/:jobId", (req, res) => {
+  const started = Date.now();
+  const jobId = req.params.jobId;
+  const job = getSimJob(jobId);
+
+  log.info("sim_job_request", {
+    route: "/api/sim/:jobId",
+    region: job && isRegion(job.region) ? job.region : null,
+    status: job ? 200 : 404,
+    ms: Math.round(Date.now() - started),
+    jobId,
+  });
+
+  if (!job) {
+    res.status(404).json({ error: "Sim job not found" });
+    return;
+  }
+  res.status(200).json(job.body);
 });
 
 app.get("/api/realms", async (req, res) => {
