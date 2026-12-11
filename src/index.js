@@ -6,6 +6,17 @@ import pg from "pg";
 import { answerQuestion, isGame } from "./ask.js";
 import { clearSessionCookie, deleteSession, readSessionUser, setSessionCookie } from "./auth.js";
 import {
+  battlenetAppUrl,
+  battlenetConfigured,
+  buildAuthorizeUrl,
+  clearBattlenetStateCookie,
+  createBattlenetState,
+  listUserCharacters,
+  normalizeBattlenetRegion,
+  setBattlenetStateCookie,
+  signInWithBattlenet,
+} from "./authBattlenet.js";
+import {
   loginWithEmail,
   registerWithEmail,
   resendVerificationEmail,
@@ -32,6 +43,7 @@ const pool = new Pool({
 const db = drizzle(pool);
 
 const app = express();
+app.set("trust proxy", 1);
 
 function clientOrigins(value) {
   if (typeof value !== "string") return [];
@@ -76,12 +88,16 @@ app.use((req, res, next) => {
   next();
 });
 
-function finishAuth(res, started, route, status, payload, redirect) {
-  log.info("auth_request", {
+function finishAuth(res, started, route, status, payload, redirect, extra) {
+  const details = {
     route,
     status,
     ms: Math.round(Date.now() - started),
-  });
+  };
+  if (extra && Object.hasOwn(extra, "characterCount")) {
+    details.characterCount = extra.characterCount;
+  }
+  log.info("auth_request", details);
   if (redirect) {
     res.redirect(status, redirect);
     return;
@@ -203,6 +219,56 @@ app.post("/api/auth/resend-verification", async (req, res) => {
     finishAuth(res, started, route, result.status, result.body);
   } catch {
     finishAuth(res, started, route, 500, { error: "Internal server error" });
+  }
+});
+
+app.get("/api/auth/battlenet", (req, res) => {
+  const started = Date.now();
+  const route = "/api/auth/battlenet";
+  const rawRegion = typeof req.query.region === "string" ? req.query.region.trim().toLowerCase() : "";
+  const region = normalizeBattlenetRegion(rawRegion);
+  if (!region) {
+    finishAuth(res, started, route, 302, null, `${battlenetAppUrl()}/?authError=battlenet`);
+    return;
+  }
+  if (!battlenetConfigured()) {
+    finishAuth(res, started, route, 302, null, `${battlenetAppUrl()}/?authError=battlenet_unconfigured`);
+    return;
+  }
+  const state = createBattlenetState();
+  setBattlenetStateCookie(res, state, region);
+  finishAuth(res, started, route, 302, null, buildAuthorizeUrl({ region, state }));
+});
+
+app.get("/api/auth/battlenet/callback", async (req, res) => {
+  const started = Date.now();
+  const route = "/api/auth/battlenet/callback";
+  clearBattlenetStateCookie(res);
+  try {
+    const code = typeof req.query.code === "string" ? req.query.code : "";
+    const state = typeof req.query.state === "string" ? req.query.state : "";
+    const result = await signInWithBattlenet(db, {
+      code,
+      queryState: state,
+      cookieHeader: req.headers?.cookie,
+      req,
+    });
+    if (result.sessionToken) setSessionCookie(res, result.sessionToken);
+    finishAuth(res, started, route, 302, null, result.redirect);
+  } catch {
+    finishAuth(res, started, route, 302, null, `${battlenetAppUrl()}/?authError=battlenet`);
+  }
+});
+
+app.get("/api/auth/characters", async (req, res) => {
+  const started = Date.now();
+  const route = "/api/auth/characters";
+  try {
+    const result = await listUserCharacters(db, req);
+    const characterCount = Array.isArray(result.body?.characters) ? result.body.characters.length : 0;
+    finishAuth(res, started, route, result.status, result.body, null, { characterCount });
+  } catch {
+    finishAuth(res, started, route, 500, { error: "Internal server error" }, null, { characterCount: 0 });
   }
 });
 

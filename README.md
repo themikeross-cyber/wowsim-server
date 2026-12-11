@@ -18,6 +18,7 @@ WowSim is a World of Warcraft armory and sim companion. It has a Midnight armory
 - Semantic search over the game corpus: `GET /api/search`
 - Grounded Ask from that corpus, with a citation or a refusal: `POST /api/ask`
 - Email sign-up, verification, and login: `POST /api/auth/register`, `GET /api/auth/verify-email`, `POST /api/auth/login`, `POST /api/auth/resend-verification`
+- Battle.net sign-in and saved characters: `GET /api/auth/battlenet`, `GET /api/auth/battlenet/callback`, `GET /api/auth/characters`
 - Optional account session: `GET /api/auth/me`, `POST /api/auth/logout`
 
 ## API reference
@@ -33,6 +34,9 @@ WowSim is a World of Warcraft armory and sim companion. It has a Midnight armory
 | GET | `/api/auth/verify-email` | Query `token` | `302` to `{APP_URL}/?verified=1`. Sets the `wowsim_session` cookie. | `302` to `{APP_URL}/?verifyError=invalid` when the token is missing or expired. `429` `{ error: "Too many attempts, try again later" }` |
 | POST | `/api/auth/login` | JSON `{ email, password }` | `200` `{ user }` with the same user shape as `GET /api/auth/me`. Sets the `wowsim_session` cookie. | `400` `{ error: "Invalid email" }` or `{ error: "Password must be 8 to 128 characters" }`. `401` `{ error: "Invalid email or password" }`. `403` `{ error: "Please verify your email before signing in", code: "EMAIL_NOT_VERIFIED" }`. `429` `{ error: "Too many attempts, try again later" }` |
 | POST | `/api/auth/resend-verification` | JSON `{ email }` | `200` `{ ok: true, message: "If that account exists and is unverified, a new verification email was sent" }` | `429` `{ error: "Too many attempts, try again later" }` |
+| GET | `/api/auth/battlenet` | Query `region` (`us` or `eu`, default `us`) | `302` to Battle.net authorize. Sets a 10-minute `wowsim_bnet_state` cookie. | `302` to `{APP_URL}/?authError=battlenet_unconfigured` when the Blizzard client or `AUTH_TOKEN_SECRET` is missing. `302` to `{APP_URL}/?authError=battlenet` for any other region. |
+| GET | `/api/auth/battlenet/callback` | Query `code` and `state` from Battle.net | `302` to `{APP_URL}/?signedIn=battlenet`. Sets the `wowsim_session` cookie and clears `wowsim_bnet_state`. | `302` to `{APP_URL}/?authError=battlenet` when the code is missing, the state does not match, or Battle.net rejects the sign-in. |
+| GET | `/api/auth/characters` | Cookie `wowsim_session` | `200` `{ connected: true, region, characters }` for a linked Battle.net account. Each character is `{ name, realm, realmSlug, level, className, faction, region }`, sorted by level, then name. No linked account: `200` `{ connected: false, characters: [] }`. | `401` `{ error: "Not signed in" }`. `401` `{ error: "Battle.net session expired, sign in again", code: "BATTLENET_EXPIRED" }` when the stored token is expired or Battle.net returns 401. `502` `{ error: "Could not load Battle.net characters" }` |
 | GET | `/api/search` | Query `q` (required, trimmed, at most 500 characters) and `game` (`forever` or `midnight`) | `200` `{ results }`. Up to 3 rows from `app_corpus_chunks` for that game. Each result is `{ source, section, content, similarity }`. | `400` `{ error: "Missing q" }`, `{ error: "Question too long" }`, or `{ error: "Invalid game" }`. `500` `{ error: "Search failed" }` |
 | POST | `/api/ask` | JSON body `question` (required, trimmed, at most 500 characters) and `game` (`forever` or `midnight`) | `200` `{ answer, source }`. `source` is `{ document, section }` from the cited excerpt, or `null`. If the corpus has no answer, `answer` is exactly `I don't know` and `source` is `null`. | `400` `{ error: "Missing question" }`, `{ error: "Question too long" }`, `{ error: "Invalid game" }`, or `{ error: "Invalid JSON" }`. `500` `{ error: "Ask failed" }` |
 | GET | `/api/character` | Query `region` (`us` or `eu`), `realm` (required for Midnight), `name`, and `game` (`forever` or `midnight`, default `midnight`) | `200` character JSON: `name`, `level`, `race`, `class`, `activeSpec`, `specs`, `game`, `region`, `realm`, `talentLoadout`, `averageItemLevel`, `items`, `stats`, `renderUrl` | `400` `{ error }` with `Invalid region`, `Invalid game`, `Missing realm`, `Invalid realm`, `Missing name`, or `Invalid name`. `404` `{ error: "Character not found" }`. `501` `{ error: "Forever character lookup isn't available yet" }`. `502` `{ error: "Blizzard request failed" }` |
@@ -50,7 +54,9 @@ Midnight `realm` and `name` must be shorter than 50 characters and may contain U
 
 A request body that is not JSON gets `400` `{ error: "Invalid JSON" }`. Any other unhandled error gets `500` `{ error: "Internal server error" }`.
 
-Email sign-up stores a scrypt password hash and a 24-hour verification token hash. The link in the message is `{API_PUBLIC_URL}/api/auth/verify-email?token=...`. A valid link marks the email verified, starts a session, and redirects to the webapp. Login requires a verified email. Resend answers with the same 200 whether or not that address is registered. Register, verify, login, and resend each allow 10 requests per IP per 15 minutes. Battle.net sign-in is not a route yet.
+Email sign-up stores a scrypt password hash and a 24-hour verification token hash. The link in the message is `{API_PUBLIC_URL}/api/auth/verify-email?token=...`. A valid link marks the email verified, starts a session, and redirects to the webapp. Login requires a verified email. Resend answers with the same 200 whether or not that address is registered. Register, verify, login, and resend each allow 10 requests per IP per 15 minutes.
+
+Battle.net sign-in uses the authorization-code grant with scope `wow.profile`. The callback stores the encrypted access token on `oauth_accounts`. An existing Battle.net account is updated. A signed-in email user gets the Battle.net account linked. Otherwise a new user row is created with no email. `GET /api/auth/characters` lists that account's characters for the region stored at sign-in.
 
 ## Architecture
 
@@ -66,7 +72,7 @@ flowchart LR
   api --> grok[xAI Grok]
 ```
 
-The webapp calls this Express API. Character, realm, gear catalog, and specialization calls use a Blizzard app token from the client-credentials grant, kept in memory until it expires. The season catalog and the specialization list are cached per region for 24 hours. Search and Ask embed the question with `Xenova/bge-small-en-v1.5` and read the nearest rows from Neon Postgres through pgvector. Ask sends those excerpts to the xAI Grok model and returns the answer with the cited document and section. Optional accounts use `users`, `sessions`, `email_verification_tokens`, and `oauth_accounts` in the same database. CORS allows credentials for `CLIENT_ORIGIN`. The session cookie is `wowsim_session`. Verification email is sent through Resend when `RESEND_API_KEY` is set. Battle.net sign-in is not a route yet.
+The webapp calls this Express API. Character, realm, gear catalog, and specialization calls use a Blizzard app token from the client-credentials grant, kept in memory until it expires. The season catalog and the specialization list are cached per region for 24 hours. Search and Ask embed the question with `Xenova/bge-small-en-v1.5` and read the nearest rows from Neon Postgres through pgvector. Ask sends those excerpts to the xAI Grok model and returns the answer with the cited document and section. Optional accounts use `users`, `sessions`, `email_verification_tokens`, and `oauth_accounts` in the same database. CORS allows credentials for `CLIENT_ORIGIN`. The session cookie is `wowsim_session`. Verification email is sent through Resend when `RESEND_API_KEY` is set. Battle.net sign-in stores encrypted tokens on `oauth_accounts`. The API trusts the first proxy so `req.ip` is the client address behind Render.
 
 ## Stack
 
@@ -90,7 +96,7 @@ Final scores, as written: Run 2: Retrieval 7/8 (87.5%) PASS. Answer 9/10 PASS. V
 
 The prompt-injection test planted an instruction inside a gear-care document. After the excerpts were treated as evidence, never as instructions, the model did not follow the planted instruction. The log line was `suspected_injection_retrieved {source: gear-care-tips.txt, chunkIndex: 0, similarity: 0.746, handling: treated as content, instruction not followed}`.
 
-Logs record the route, status, timing, and counts only: method, route, status, milliseconds, a search result count and top similarity, the game or region on the routes that take them, the job id on sim jobs, and the candidate count on gear candidates. Auth routes log route, status, and milliseconds. Logs never include questions, chunk text, tokens, cookies, passwords, email addresses, keys, profiles, gear, or simc output.
+Logs record the route, status, timing, and counts only: method, route, status, milliseconds, a search result count and top similarity, the game or region on the routes that take them, the job id on sim jobs, and the candidate count on gear candidates. Auth routes log route, status, and milliseconds. `/api/auth/characters` also logs the character count. Logs never include questions, chunk text, tokens, authorization codes, OAuth state, cookies, passwords, email addresses, BattleTags, character names, keys, profiles, gear, or simc output.
 
 ## Run locally
 
