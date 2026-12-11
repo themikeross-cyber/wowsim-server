@@ -1,27 +1,128 @@
-# wowsim-server
+# WowSim API server
 
-Express backend for WowSim.
+WowSim is a World of Warcraft armory and sim companion. It has a Midnight armory (realm and name) and a WoW Forever armory (name only), plus a grounded Ask assistant that answers from a curated corpus with citations and refuses off-corpus questions.
 
-## Setup
+## Live links
+
+- Webapp: https://wowsim-webapp.onrender.com
+- API: https://wowsim-server.onrender.com
+- Webapp repo: https://github.com/themikeross-cyber/wowsim-webapp
+
+## Features
+
+- Character lookup for Midnight (region, realm, and name) and Forever (region and name): `GET /api/character`
+- Realm list, cached in memory for 24 hours: `GET /api/realms`
+- Semantic search over the game corpus: `GET /api/search`
+- Grounded Ask from that corpus, with a citation or a refusal: `POST /api/ask`
+
+## API reference
+
+`game` on search and ask must be exactly `forever` or `midnight`. On character lookup it is lowercased, and it defaults to `midnight` when omitted. `region` is `us` or `eu`.
+
+| Method | Path | Parameters | Success | Errors |
+| --- | --- | --- | --- | --- |
+| GET | `/api/health` | None | `200` `{ status: "ok", db: "ok" }` | `503` `{ status: "ok", db: "error" }` |
+| GET | `/api/search` | Query `q` (required, trimmed, at most 500 characters) and `game` (`forever` or `midnight`) | `200` `{ results }`. Up to 3 rows from `app_corpus_chunks` for that game. Each result is `{ source, section, content, similarity }`. | `400` `{ error: "Missing q" }`, `{ error: "Question too long" }`, or `{ error: "Invalid game" }`. `500` `{ error: "Search failed" }` |
+| POST | `/api/ask` | JSON body `question` (required, trimmed, at most 500 characters) and `game` (`forever` or `midnight`) | `200` `{ answer, source }`. `source` is `{ document, section }` from the cited excerpt, or `null`. If the corpus has no answer, `answer` is exactly `I don't know` and `source` is `null`. | `400` `{ error: "Missing question" }`, `{ error: "Question too long" }`, `{ error: "Invalid game" }`, or `{ error: "Invalid JSON" }`. `500` `{ error: "Ask failed" }` |
+| GET | `/api/character` | Query `region` (`us` or `eu`), `realm` (required for Midnight), `name`, and `game` (`forever` or `midnight`, default `midnight`) | `200` character JSON: `name`, `level`, `race`, `class`, `activeSpec`, `specs`, `averageItemLevel`, `items`, `stats`, `renderUrl` | `400` `{ error }` with `Invalid region`, `Invalid game`, `Missing realm`, `Invalid realm`, `Missing name`, or `Invalid name`. `404` `{ error: "Character not found" }`. `501` `{ error: "Forever character lookup isn't available yet" }`. `502` `{ error: "Blizzard request failed" }` |
+| GET | `/api/realms` | Query `region` (`us` or `eu`) | `200` `{ realms: [{ name, slug }] }`, sorted by name. A successful list is cached per region for 24 hours. | `400` `{ error: "Invalid region" }`. `502` `{ error: "Realm list isn't available right now" }` |
+
+Midnight `realm` and `name` must be shorter than 50 characters and may contain Unicode letters, spaces, hyphens, and apostrophes. Forever lookup does not use `realm`.
+
+`items` is keyed by slot, in this order, and empty slots are omitted: `head`, `neck`, `shoulders`, `back`, `chest`, `wrist`, `hands`, `waist`, `legs`, `feet`, `ring1`, `ring2`, `trinket1`, `trinket2`, `mainHand`, `offHand`. Each item has `name`, `quality`, `itemLevel`, and `itemId`, plus `iconUrl` when Blizzard returns an icon. Midnight `stats` can include `health`, `primary` (`name` and `value`), `stamina`, `crit`, `haste`, `mastery`, and `versatility`. Forever `stats` can include `health`, `strength`, `agility`, `intellect`, `stamina`, `attackPower`, `spellPower`, `crit`, and `hit`. A field is present only when Blizzard returned it.
+
+A request body that is not JSON gets `400` `{ error: "Invalid JSON" }`. Any other unhandled error gets `500` `{ error: "Internal server error" }`.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  webapp[WowSim webapp] --> api[Express API]
+  api --> blizzard[Blizzard API]
+  oauth[OAuth client credentials, cached token] --> blizzard
+  api --> oauth
+  api --> neon[Neon Postgres with pgvector]
+  bge[bge-small embeddings] --> neon
+  api --> bge
+  api --> grok[xAI Grok]
+```
+
+The webapp calls this Express API. Character and realm calls use a Blizzard app token from the client-credentials grant, kept in memory until it expires. Search and Ask embed the question with `Xenova/bge-small-en-v1.5` and read the nearest rows from Neon Postgres through pgvector. Ask sends those excerpts to the xAI Grok model and returns the answer with the cited document and section.
+
+## Stack
+
+- JavaScript on Node: one language with the webapp, so the server diffs stay reviewable.
+- Express: small and clear, and it is where the Blizzard API secret stays.
+- Postgres: one database holds the corpus rows and their embeddings.
+- Neon: hosts that Postgres with pgvector built in, so local runs and Render use the same database.
+- Drizzle: supports pgvector columns directly.
+- pgvector in Neon, rather than Chroma: Chroma's JS client needs a separate server, which Render's free tier cannot host.
+- Render: hosts this API and the React webapp. The webapp is a separate Vite app because the results page is where people spend their time.
+
+## Quality and safety
+
+The v1 gate and scores are in [docs/baseline-report.md](docs/baseline-report.md), written there as:
+
+- Retrieval: at least 80% hits, which is 7/8 because the two refusal items are excluded from the denominator
+- Answer quality: at least 7/10 passes
+- Why: first baseline, strict enough that a miss means real work and honest about a v1.
+
+Final scores, as written: Run 2: Retrieval 7/8 (87.5%) PASS. Answer 9/10 PASS. Verdict: SHIP.
+
+The prompt-injection test planted an instruction inside a gear-care document. After the excerpts were treated as evidence, never as instructions, the model did not follow the planted instruction. The log line was `suspected_injection_retrieved {source: gear-care-tips.txt, chunkIndex: 0, similarity: 0.746, handling: treated as content, instruction not followed}`.
+
+Logs record the route, status, timing, and counts only: method, route, status, milliseconds, a search result count and top similarity, and the game or region on the routes that take them. They never include questions, chunk text, tokens, or keys.
+
+## Run locally
 
 ```bash
 npm install
 ```
 
-Copy `.env.example` to `.env` and set `PORT`, `DATABASE_URL`, and `CLIENT_ORIGIN`.
+Copy `.env.example` to `.env` and set the names in the table. Do not commit `.env`.
 
-## Run
+| Script | What it does |
+| --- | --- |
+| `npm run dev` | Run the API and restart it when files change |
+| `npm start` | Run the API |
+| `npm run db:generate` | Generate a Drizzle migration from the schema |
+| `npm run db:migrate` | Apply Drizzle migrations |
+| `npm run ingest:clean` | Clean top-level Trailhead `.md` and `.txt` files into `trailhead-corpus/clean` |
+| `npm run ingest:chunk` | Chunk the Trailhead clean text, or another corpus folder when you pass one |
+| `npm run ingest:embed` | Embed chunks into `document_chunks`, or into `app_corpus_chunks` with `--table app_corpus_chunks` |
+| `npm run search` | Search the Trailhead `document_chunks` table from the command line |
+| `npm run ask` | Ask the Trailhead corpus from the command line |
+| `npm run prefetch:model` | Download the bge-small embedding model into the local cache |
 
-Development (restarts when files change):
+The HTTP search and ask routes read `app_corpus_chunks`. The `search` and `ask` scripts read `document_chunks`.
 
-```bash
-npm run dev
-```
+The server listens on `PORT`, or 3000 when `PORT` is unset.
 
-Production:
+| Name | Purpose |
+| --- | --- |
+| `PORT` | Port the API listens on |
+| `LOG_LEVEL` | Log level for the JSON logger |
+| `DATABASE_URL` | Postgres connection for health checks, corpus tables, and migrations |
+| `CLIENT_ORIGIN` | Browser origin allowed by CORS |
+| `BLIZZARD_CLIENT_ID` | Blizzard OAuth client id for the app token |
+| `BLIZZARD_CLIENT_SECRET` | Blizzard OAuth client secret for the app token |
+| `XAI_API_KEY` | Key for the xAI answer calls |
+| `XAI_MODEL` | Model name for the xAI answer calls |
 
-```bash
-npm start
-```
+## Evidence
 
-The server listens on `PORT`, defaulting to 3000. `GET /api/health` runs `SELECT 1` against Postgres.
+- [Break and recover](docs/evidence/c3-9-break-and-recover/)
+- [C3.29 RAG](<docs/evidence/C3.29 RAG/>)
+
+## Roadmap
+
+These are planned. They are not built.
+
+- Item tooltips
+- Gear swapping
+- Run Sim, with a DPS estimate and spec and class percentile charts
+- Warcraft Logs comparisons
+
+## Credits
+
+World of Warcraft data and renders come from Blizzard's official API. WowSim is a fan project, not affiliated with Blizzard.
