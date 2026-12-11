@@ -14,7 +14,8 @@ RUN apt-get update \
 WORKDIR /src
 RUN git clone --depth 1 --branch midnight https://github.com/simulationcraft/simc.git
 # release is -O3 without -march=native, so the binary is not tied to the build CPU.
-RUN make -C simc/engine release -j"$(nproc)"
+# -j2 stays under Render's 8 GB build memory limit.
+RUN make -C simc/engine release -j2
 
 FROM node:20-bookworm-slim
 
