@@ -4,6 +4,7 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BlizzardFailure, CharacterNotFound, fetchCharacter } from "./character.js";
+import { buildForeverRequest, parseForeverResult, runForeverSim } from "./foreverSim.js";
 import { buildSimcProfile, SimcProfileError } from "./simcProfile.js";
 
 const waitingLimit = 5;
@@ -65,12 +66,12 @@ function safeJobError(error) {
   if (error instanceof SimcProfileError && error.message === "Missing talent loadout") {
     return "Missing talent loadout";
   }
-  if (error instanceof SimTimeoutError) return "Sim timed out";
+  if (error instanceof SimTimeoutError || error?.timedOut) return "Sim timed out";
   return "Sim failed";
 }
 
-function characterKey(region, realm, name) {
-  return `${region}\n${realm}\n${name}`.toLowerCase();
+function characterKey(region, realm, name, game) {
+  return `${game}\n${region}\n${realm}\n${name}`.toLowerCase();
 }
 
 async function removeTemp(path) {
@@ -128,6 +129,8 @@ export function createSimJobs({
   fetchCharacter: loadCharacter,
   buildSimcProfile: buildProfile,
   runSimulation,
+  buildForeverRequest: buildForever = buildForeverRequest,
+  runForeverSimulation = runForeverSim,
   now = () => Date.now(),
 } = {}) {
   const jobs = new Map();
@@ -204,15 +207,25 @@ export function createSimJobs({
         game: job.game,
       });
       job.stage = "Building profile";
-      const profile = buildProfile(character);
-      job.stage = "Simulating";
-      const report = await runSimulation(profile, (progress) => {
+      const reportProgress = (progress) => {
         if (job.status === "running" && job.stage === "Simulating" && progress > job.progress) {
           job.progress = progress;
         }
-      });
-      job.stage = "Finalizing";
-      const parsed = parseSimcReport(report);
+      };
+      let parsed;
+      if (job.game === "forever") {
+        const built = buildForever(character);
+        job.stage = "Simulating";
+        const report = await runForeverSimulation(built.request, reportProgress);
+        job.stage = "Finalizing";
+        parsed = parseForeverResult(report, built.spec);
+      } else {
+        const profile = buildProfile(character);
+        job.stage = "Simulating";
+        const report = await runSimulation(profile, reportProgress);
+        job.stage = "Finalizing";
+        parsed = parseSimcReport(report);
+      }
       if (!parsed) throw new Error("Sim failed");
       job.result = { ...parsed, finishedAt: new Date(now()).toISOString() };
       job.status = "done";
@@ -231,7 +244,7 @@ export function createSimJobs({
     enqueue(input) {
       const at = now();
       purge(at);
-      const key = characterKey(input.region, input.realm, input.name);
+      const key = characterKey(input.region, input.realm, input.name, input.game);
       const existing = findReusable(key, at);
       if (existing) return { jobId: existing.id };
       if (waiting.length >= waitingLimit) throw new SimQueueFullError();
@@ -259,7 +272,7 @@ export function createSimJobs({
       purge(at);
       const job = jobs.get(id);
       if (!job) return null;
-      return { region: job.region, body: view(job) };
+      return { region: job.region, game: job.game, body: view(job) };
     },
   };
 }

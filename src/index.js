@@ -29,6 +29,7 @@ import { isItemSlot, selectGearCandidates } from "./gearCandidates.js";
 import { fetchSpecializations, findSpecialization } from "./specs.js";
 import { log } from "./logger.js";
 import { searchAppCorpus } from "./search.js";
+import { getWowsimVersion } from "./foreverSim.js";
 import { getSimcVersion } from "./simc.js";
 import { getSimJob, SimQueueFullError, startSim } from "./simJobs.js";
 import { buildSimcProfile, SimcProfileError } from "./simcProfile.js";
@@ -273,15 +274,15 @@ app.get("/api/auth/characters", async (req, res) => {
 });
 
 app.get("/api/health", async (_req, res) => {
-  const simc = await getSimcVersion();
+  const [simc, wowsims] = await Promise.all([getSimcVersion(), getWowsimVersion()]);
   try {
     const started = Date.now();
     await pool.query("SELECT 1");
     log.debug("db_check_ok", { ms: Math.round(Date.now() - started) });
-    res.json({ status: "ok", db: "ok", simc });
+    res.json({ status: "ok", db: "ok", simc, wowsims });
   } catch (err) {
     log.error("request_failed", { route: "/api/health", message: err.message });
-    res.status(503).json({ status: "ok", db: "error", simc });
+    res.status(503).json({ status: "ok", db: "error", simc, wowsims });
   }
 });
 
@@ -525,6 +526,7 @@ app.post("/api/sim", (req, res) => {
   function finish(status, payload, jobId = null) {
     log.info("sim_request", {
       route: "/api/sim",
+      game: game === "midnight" || game === "forever" ? game : null,
       region: isRegion(region) ? region : null,
       status,
       ms: Math.round(Date.now() - started),
@@ -533,7 +535,7 @@ app.post("/api/sim", (req, res) => {
     res.status(status).json(payload);
   }
 
-  if (game !== "midnight") {
+  if (game !== "midnight" && game !== "forever") {
     finish(400, { error: "Invalid game" });
     return;
   }
@@ -563,6 +565,7 @@ app.get("/api/sim/:jobId", (req, res) => {
 
   log.info("sim_job_request", {
     route: "/api/sim/:jobId",
+    game: job?.game === "midnight" || job?.game === "forever" ? job.game : null,
     region: job && isRegion(job.region) ? job.region : null,
     status: job ? 200 : 404,
     ms: Math.round(Date.now() - started),
