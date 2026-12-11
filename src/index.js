@@ -6,6 +6,7 @@ import { answerQuestion, isGame } from "./ask.js";
 import { BlizzardFailure, CharacterNotFound, ForeverUnavailable, fetchCharacter, fetchRealms, isRegion, validateCharacterQuery } from "./character.js";
 import { log } from "./logger.js";
 import { searchAppCorpus } from "./search.js";
+import { getSimcVersion } from "./simc.js";
 
 const { Pool } = pg;
 
@@ -60,14 +61,15 @@ app.use((req, res, next) => {
 });
 
 app.get("/api/health", async (_req, res) => {
+  const simc = await getSimcVersion();
   try {
     const started = Date.now();
     await pool.query("SELECT 1");
     log.debug("db_check_ok", { ms: Math.round(Date.now() - started) });
-    res.json({ status: "ok", db: "ok" });
+    res.json({ status: "ok", db: "ok", simc });
   } catch (err) {
     log.error("request_failed", { route: "/api/health", message: err.message });
-    res.status(503).json({ status: "ok", db: "error" });
+    res.status(503).json({ status: "ok", db: "error", simc });
   }
 });
 

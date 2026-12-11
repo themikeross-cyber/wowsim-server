@@ -21,7 +21,7 @@ WowSim is a World of Warcraft armory and sim companion. It has a Midnight armory
 
 | Method | Path | Parameters | Success | Errors |
 | --- | --- | --- | --- | --- |
-| GET | `/api/health` | None | `200` `{ status: "ok", db: "ok" }` | `503` `{ status: "ok", db: "error" }` |
+| GET | `/api/health` | None | `200` `{ status: "ok", db: "ok", simc }` | `503` `{ status: "ok", db: "error", simc }` |
 | GET | `/api/search` | Query `q` (required, trimmed, at most 500 characters) and `game` (`forever` or `midnight`) | `200` `{ results }`. Up to 3 rows from `app_corpus_chunks` for that game. Each result is `{ source, section, content, similarity }`. | `400` `{ error: "Missing q" }`, `{ error: "Question too long" }`, or `{ error: "Invalid game" }`. `500` `{ error: "Search failed" }` |
 | POST | `/api/ask` | JSON body `question` (required, trimmed, at most 500 characters) and `game` (`forever` or `midnight`) | `200` `{ answer, source }`. `source` is `{ document, section }` from the cited excerpt, or `null`. If the corpus has no answer, `answer` is exactly `I don't know` and `source` is `null`. | `400` `{ error: "Missing question" }`, `{ error: "Question too long" }`, `{ error: "Invalid game" }`, or `{ error: "Invalid JSON" }`. `500` `{ error: "Ask failed" }` |
 | GET | `/api/character` | Query `region` (`us` or `eu`), `realm` (required for Midnight), `name`, and `game` (`forever` or `midnight`, default `midnight`) | `200` character JSON: `name`, `level`, `race`, `class`, `activeSpec`, `specs`, `averageItemLevel`, `items`, `stats`, `renderUrl` | `400` `{ error }` with `Invalid region`, `Invalid game`, `Missing realm`, `Invalid realm`, `Missing name`, or `Invalid name`. `404` `{ error: "Character not found" }`. `501` `{ error: "Forever character lookup isn't available yet" }`. `502` `{ error: "Blizzard request failed" }` |
@@ -108,6 +108,17 @@ The server listens on `PORT`, or 3000 when `PORT` is unset.
 | `BLIZZARD_CLIENT_SECRET` | Blizzard OAuth client secret for the app token |
 | `XAI_API_KEY` | Key for the xAI answer calls |
 | `XAI_MODEL` | Model name for the xAI answer calls |
+
+## Running with Docker
+
+The image is Alpine, the same libc as `simulationcraftorg/simc`, and puts the `simc` binary on `PATH`. Build it and run it with:
+
+```bash
+docker build -t wowsim-server .
+docker run --rm -p 3001:3001 --env-file .env wowsim-server
+```
+
+Inside the container, `PORT` defaults to 3001. `GET /api/health` includes `simc`, the SimulationCraft version, or null when `simc` cannot run.
 
 ## Evidence
 
