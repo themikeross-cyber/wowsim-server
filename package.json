@@ -15,7 +15,7 @@
     "search": "node scripts/search.js",
     "ask": "node scripts/ask.js",
     "prefetch:model": "node scripts/prefetch-model.js",
-    "test": "node --test src/simcProfile.test.js src/simJobs.test.js src/gearCandidates.test.js src/auth.test.js src/authEmail.test.js src/authBattlenet.test.js src/character.test.js src/foreverSim.test.js"
+    "test": "node --test src/simcProfile.test.js src/simJobs.test.js src/gearCandidates.test.js src/auth.test.js src/authEmail.test.js src/authBattlenet.test.js src/character.test.js src/foreverSim.test.js src/history.test.js"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",

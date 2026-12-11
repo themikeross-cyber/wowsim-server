@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  BattleNetExpiredError,
   buildAuthorizeUrl,
   clearBattlenetStateCookie,
   createBattlenetState,
+  fetchBattleNetCharacters,
   mapUserCharacters,
   parseBattlenetState,
   setBattlenetStateCookie,
@@ -116,7 +118,7 @@ test("mapUserCharacters flattens accounts and sorts by level, then name", () => 
         ],
       },
     ],
-  }, "us");
+  }, "us", "midnight");
 
   assert.deepEqual(characters, [
     {
@@ -127,6 +129,7 @@ test("mapUserCharacters flattens accounts and sorts by level, then name", () => 
       className: "Paladin",
       faction: "Alliance",
       region: "us",
+      game: "midnight",
     },
     {
       name: "Bea",
@@ -136,6 +139,7 @@ test("mapUserCharacters flattens accounts and sorts by level, then name", () => 
       className: null,
       faction: null,
       region: "us",
+      game: "midnight",
     },
     {
       name: "Zed",
@@ -145,7 +149,86 @@ test("mapUserCharacters flattens accounts and sorts by level, then name", () => 
       className: "Mage",
       faction: "Horde",
       region: "us",
+      game: "midnight",
     },
   ]);
-  assert.deepEqual(mapUserCharacters({}, "eu"), []);
+  assert.deepEqual(mapUserCharacters({}, "eu", "forever"), []);
+});
+
+function jsonResponse(status, body) {
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    json: async () => body,
+  };
+}
+
+test("fetchBattleNetCharacters loads Midnight and Forever and treats Forever 404 as none", async () => {
+  const calls = [];
+  const fetchImpl = (url) => {
+    calls.push(url);
+    if (url.includes("namespace=profile-forever-eu")) {
+      return Promise.resolve(jsonResponse(404, { error: "missing" }));
+    }
+    return Promise.resolve(jsonResponse(200, {
+      wow_accounts: [{
+        characters: [{
+          name: "Ana",
+          level: 80,
+          realm: { name: "Silvermoon", slug: "silvermoon" },
+          playable_class: { name: "Paladin" },
+          faction: { name: "Horde" },
+        }],
+      }],
+    }));
+  };
+
+  const missingForever = await fetchBattleNetCharacters({
+    accessToken: "token",
+    region: "eu",
+    fetchImpl,
+  });
+  assert.deepEqual(calls, [
+    "https://eu.api.blizzard.com/profile/user/wow?namespace=profile-eu&locale=en_US",
+    "https://eu.api.blizzard.com/profile/user/wow?namespace=profile-forever-eu&locale=en_US",
+  ]);
+  assert.deepEqual(missingForever, [{
+    name: "Ana",
+    realm: "Silvermoon",
+    realmSlug: "silvermoon",
+    level: 80,
+    className: "Paladin",
+    faction: "Horde",
+    region: "eu",
+    game: "midnight",
+  }]);
+
+  const both = await fetchBattleNetCharacters({
+    accessToken: "token",
+    region: "us",
+    fetchImpl: (url) => Promise.resolve(jsonResponse(200, {
+      wow_accounts: [{
+        characters: [{
+          name: url.includes("profile-forever-") ? "Zed" : "Ana",
+          level: url.includes("profile-forever-") ? 70 : 10,
+          realm: { name: "Area 52", slug: "area-52" },
+          playable_class: { name: url.includes("profile-forever-") ? "Mage" : "Warrior" },
+          faction: { name: "Horde" },
+        }],
+      }],
+    })),
+  });
+  assert.deepEqual(both.map((character) => [character.name, character.game, character.level]), [
+    ["Zed", "forever", 70],
+    ["Ana", "midnight", 10],
+  ]);
+
+  await assert.rejects(
+    () => fetchBattleNetCharacters({
+      accessToken: "token",
+      region: "us",
+      fetchImpl: (url) => Promise.resolve(jsonResponse(url.includes("profile-forever-") ? 401 : 200, { wow_accounts: [] })),
+    }),
+    (error) => error instanceof BattleNetExpiredError,
+  );
 });

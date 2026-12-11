@@ -201,7 +201,16 @@ function levelRank(level) {
   return Number.isFinite(value) ? value : Number.NEGATIVE_INFINITY;
 }
 
-export function mapUserCharacters(payload, region) {
+function sortCharacters(characters) {
+  characters.sort((left, right) => {
+    const byLevel = levelRank(right.level) - levelRank(left.level);
+    if (byLevel !== 0) return byLevel;
+    return String(left.name ?? "").localeCompare(String(right.name ?? ""), "en");
+  });
+  return characters;
+}
+
+export function mapUserCharacters(payload, region, game) {
   const accounts = Array.isArray(payload?.wow_accounts) ? payload.wow_accounts : [];
   const characters = [];
   for (const account of accounts) {
@@ -215,25 +224,31 @@ export function mapUserCharacters(payload, region) {
         className: character?.playable_class?.name || null,
         faction: character?.faction?.name || null,
         region,
+        game,
       });
     }
   }
-  characters.sort((left, right) => {
-    const byLevel = levelRank(right.level) - levelRank(left.level);
-    if (byLevel !== 0) return byLevel;
-    return String(left.name ?? "").localeCompare(String(right.name ?? ""), "en");
-  });
-  return characters;
+  return sortCharacters(characters);
+}
+
+function profileUrl(region, namespace) {
+  return `https://${region}.api.blizzard.com/profile/user/wow?namespace=${namespace}&locale=en_US`;
 }
 
 export async function fetchBattleNetCharacters({ accessToken, region, fetchImpl = fetch }) {
-  const url = `https://${region}.api.blizzard.com/profile/user/wow?namespace=profile-${region}&locale=en_US`;
-  const response = await fetchImpl(url, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  if (response.status === 401) throw new BattleNetExpiredError();
-  if (!response.ok) throw new BattleNetFailure();
-  return mapUserCharacters(await readJson(response), region);
+  const headers = { Authorization: `Bearer ${accessToken}` };
+  const [midnight, forever] = await Promise.all([
+    fetchImpl(profileUrl(region, `profile-${region}`), { headers }),
+    fetchImpl(profileUrl(region, `profile-forever-${region}`), { headers }),
+  ]);
+  if (midnight.status === 401 || forever.status === 401) throw new BattleNetExpiredError();
+  if (!midnight.ok) throw new BattleNetFailure();
+  if (forever.status !== 404 && !forever.ok) throw new BattleNetFailure();
+  const foreverPayload = forever.status === 404 ? { wow_accounts: [] } : await readJson(forever);
+  return sortCharacters([
+    ...mapUserCharacters(await readJson(midnight), region, "midnight"),
+    ...mapUserCharacters(foreverPayload, region, "forever"),
+  ]);
 }
 
 function tokenExpiresAt(expiresIn) {

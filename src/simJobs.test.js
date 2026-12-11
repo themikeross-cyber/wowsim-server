@@ -143,3 +143,25 @@ test("simulating progress ignores a lower parsed value", async () => {
   reportProgress(70);
   assert.equal(jobs.get(jobId).body.progress, 70);
 });
+
+test("a finished sim is saved once for each signed-in user", async () => {
+  const saved = [];
+  const jobs = createSimJobs({
+    fetchCharacter: async () => ({ game: "midnight" }),
+    buildSimcProfile: () => "profile",
+    runSimulation: async () => report,
+    onSimFinished: (job) => {
+      saved.push(job.userIds.slice());
+    },
+  });
+
+  const first = jobs.enqueue({ ...character("Liadra"), userId: 4 });
+  await waitFor(() => (saved.length > 0 ? true : null));
+  assert.deepEqual(saved, [[4]]);
+  assert.equal(jobs.get(first.jobId).body.status, "done");
+
+  jobs.enqueue({ ...character("Liadra"), userId: 4 });
+  jobs.enqueue({ ...character("Liadra"), userId: 9 });
+  await waitFor(() => (saved.length > 1 ? true : null));
+  assert.deepEqual(saved, [[4], [9]]);
+});

@@ -30,8 +30,9 @@ import { fetchSpecializations, findSpecialization } from "./specs.js";
 import { log } from "./logger.js";
 import { searchAppCorpus } from "./search.js";
 import { getWowsimVersion } from "./foreverSim.js";
+import { clearUserHistory, getUserHistory, recordSearchHistory, recordSimHistory } from "./history.js";
 import { getSimcVersion } from "./simc.js";
-import { getSimJob, SimQueueFullError, startSim } from "./simJobs.js";
+import { getSimJob, setSimFinishedHandler, SimQueueFullError, startSim } from "./simJobs.js";
 import { buildSimcProfile, SimcProfileError } from "./simcProfile.js";
 
 const { Pool } = pg;
@@ -42,6 +43,10 @@ const pool = new Pool({
 });
 
 const db = drizzle(pool);
+
+setSimFinishedHandler((job) => Promise.all(
+  (job.userIds ?? []).map((userId) => recordSimHistory(db, userId, job, job.result)),
+));
 
 const app = express();
 app.set("trust proxy", 1);
@@ -273,6 +278,38 @@ app.get("/api/auth/characters", async (req, res) => {
   }
 });
 
+app.get("/api/auth/history", async (req, res) => {
+  const started = Date.now();
+  const route = "/api/auth/history";
+  try {
+    const user = await readSessionUser(db, req);
+    if (!user) {
+      finishAuth(res, started, route, 401, { error: "Not signed in" });
+      return;
+    }
+    const history = await getUserHistory(db, user.id);
+    finishAuth(res, started, route, 200, history);
+  } catch {
+    finishAuth(res, started, route, 500, { error: "Internal server error" });
+  }
+});
+
+app.delete("/api/auth/history", async (req, res) => {
+  const started = Date.now();
+  const route = "/api/auth/history";
+  try {
+    const user = await readSessionUser(db, req);
+    if (!user) {
+      finishAuth(res, started, route, 401, { error: "Not signed in" });
+      return;
+    }
+    await clearUserHistory(db, user.id);
+    finishAuth(res, started, route, 200, { ok: true });
+  } catch {
+    finishAuth(res, started, route, 500, { error: "Internal server error" });
+  }
+});
+
 app.get("/api/health", async (_req, res) => {
   const [simc, wowsims] = await Promise.all([getSimcVersion(), getWowsimVersion()]);
   try {
@@ -389,6 +426,7 @@ app.get("/api/character", async (req, res) => {
   try {
     const character = await fetchCharacter({ region, realm, name, game });
     finish(200, character);
+    rememberCharacterSearch(req, character);
   } catch (error) {
     if (error instanceof ForeverUnavailable) {
       finish(501, { error: "Forever character lookup isn't available yet" });
@@ -514,7 +552,18 @@ app.get("/api/sim/profile", async (req, res) => {
   }
 });
 
-app.post("/api/sim", (req, res) => {
+function rememberCharacterSearch(req, character) {
+  void readSessionUser(db, req)
+    .then((user) => {
+      if (!user) return null;
+      return recordSearchHistory(db, user.id, character);
+    })
+    .catch(() => {
+      // Search history is optional. The character response is already sent.
+    });
+}
+
+app.post("/api/sim", async (req, res) => {
   const started = Date.now();
   const body = req.body ?? {};
   const region = typeof body.region === "string" ? body.region.trim().toLowerCase() : "";
@@ -546,8 +595,16 @@ app.post("/api/sim", (req, res) => {
     return;
   }
 
+  let userId = null;
   try {
-    const { jobId } = startSim({ region, realm, name, game });
+    const user = await readSessionUser(db, req);
+    userId = user?.id ?? null;
+  } catch {
+    userId = null;
+  }
+
+  try {
+    const { jobId } = startSim({ region, realm, name, game, userId });
     finish(202, { jobId }, jobId);
   } catch (error) {
     if (error instanceof SimQueueFullError) {

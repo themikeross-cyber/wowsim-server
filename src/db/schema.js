@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   check,
+  doublePrecision,
   integer,
   pgTable,
   serial,
@@ -90,3 +91,47 @@ export const oauthAccounts = pgTable(
     ),
   ],
 );
+
+export const userSearchHistory = pgTable(
+  "user_search_history",
+  {
+    id: serial("id").primaryKey(),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    game: text("game").notNull(),
+    region: text("region").notNull(),
+    realm: text("realm"),
+    name: text("name").notNull(),
+    className: text("class_name"),
+    level: integer("level"),
+    searchedAt: timestamp("searched_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("user_search_history_identity_idx").on(
+      table.userId,
+      table.game,
+      table.region,
+      sql`coalesce(${table.realm}, '')`,
+      sql`lower(${table.name})`,
+    ),
+  ],
+);
+
+export const userSimHistory = pgTable("user_sim_history", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  game: text("game").notNull(),
+  region: text("region").notNull(),
+  realm: text("realm"),
+  name: text("name").notNull(),
+  spec: text("spec"),
+  dps: doublePrecision("dps").notNull(),
+  hps: doublePrecision("hps"),
+  engine: text("engine").notNull(),
+  engineVersion: text("engine_version"),
+  iterations: integer("iterations"),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});

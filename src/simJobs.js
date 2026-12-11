@@ -125,12 +125,17 @@ export function runSimcProfile(profileText, onProgress) {
   })().finally(() => Promise.all([removeTemp(profilePath), removeTemp(jsonPath)]));
 }
 
+function positiveUserId(value) {
+  return Number.isInteger(value) && value > 0 ? value : null;
+}
+
 export function createSimJobs({
   fetchCharacter: loadCharacter,
   buildSimcProfile: buildProfile,
   runSimulation,
   buildForeverRequest: buildForever = buildForeverRequest,
   runForeverSimulation = runForeverSim,
+  onSimFinished,
   now = () => Date.now(),
 } = {}) {
   const jobs = new Map();
@@ -232,6 +237,7 @@ export function createSimJobs({
       job.progress = 100;
       job.error = null;
       job.finishedAtMs = now();
+      publishSim(job);
     } catch (error) {
       job.status = "error";
       job.error = safeJobError(error);
@@ -240,13 +246,39 @@ export function createSimJobs({
     }
   }
 
+  function publishSim(job, userIds = job.userIds) {
+    const ids = [...userIds];
+    if (ids.length === 0 || typeof onSimFinished !== "function") return;
+    const snapshot = {
+      userIds: ids,
+      game: job.game,
+      region: job.region,
+      realm: job.realm,
+      name: job.name,
+      result: job.result,
+    };
+    void Promise.resolve()
+      .then(() => onSimFinished(snapshot))
+      .catch(() => {
+        // Saving history must not change the sim result.
+      });
+  }
+
   return {
     enqueue(input) {
       const at = now();
       purge(at);
       const key = characterKey(input.region, input.realm, input.name, input.game);
+      const userId = positiveUserId(input.userId);
       const existing = findReusable(key, at);
-      if (existing) return { jobId: existing.id };
+      if (existing) {
+        const seen = userId != null && existing.userIds.has(userId);
+        if (userId != null) existing.userIds.add(userId);
+        if (!seen && userId != null && existing.status === "done" && existing.result) {
+          publishSim(existing, new Set([userId]));
+        }
+        return { jobId: existing.id };
+      }
       if (waiting.length >= waitingLimit) throw new SimQueueFullError();
       const job = {
         id: randomUUID(),
@@ -255,6 +287,7 @@ export function createSimJobs({
         realm: input.realm,
         name: input.name,
         game: input.game,
+        userIds: new Set(userId == null ? [] : [userId]),
         status: "queued",
         stage: "Queued",
         progress: 0,
@@ -277,10 +310,17 @@ export function createSimJobs({
   };
 }
 
+let simFinished = async () => {};
+
+export function setSimFinishedHandler(handler) {
+  simFinished = typeof handler === "function" ? handler : async () => {};
+}
+
 const simJobs = createSimJobs({
   fetchCharacter,
   buildSimcProfile,
   runSimulation: runSimcProfile,
+  onSimFinished: (job) => simFinished(job),
 });
 
 export function startSim(input) {
