@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 
-const versionPattern = /^SimulationCraft\s+(\S+)/m;
+const versionPattern = /SimulationCraft\s+(\S+)/;
 
 let cachedVersion;
 let pending;
@@ -23,7 +23,7 @@ export function getSimcVersion() {
   if (!pending) {
     pending = runSimc()
       .then((version) => {
-        cachedVersion = version;
+        if (version !== null) cachedVersion = version;
         return version;
       })
       .finally(() => {
