@@ -4,7 +4,14 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import express from "express";
 import pg from "pg";
 import { answerQuestion, isGame } from "./ask.js";
-import { clearSessionCookie, deleteSession, readSessionUser } from "./auth.js";
+import { clearSessionCookie, deleteSession, readSessionUser, setSessionCookie } from "./auth.js";
+import {
+  loginWithEmail,
+  registerWithEmail,
+  resendVerificationEmail,
+  takeAuthRateLimit,
+  verifyEmailToken,
+} from "./authEmail.js";
 import { BlizzardFailure, CharacterNotFound, ForeverUnavailable, fetchCharacter, fetchRealms, isRegion, validateCharacterQuery } from "./character.js";
 import { fetchGearCatalog } from "./gearCatalog.js";
 import { isItemSlot, selectGearCandidates } from "./gearCandidates.js";
@@ -69,6 +76,19 @@ app.use((req, res, next) => {
   next();
 });
 
+function finishAuth(res, started, route, status, payload, redirect) {
+  log.info("auth_request", {
+    route,
+    status,
+    ms: Math.round(Date.now() - started),
+  });
+  if (redirect) {
+    res.redirect(status, redirect);
+    return;
+  }
+  res.status(status).json(payload);
+}
+
 app.get("/api/auth/me", async (req, res) => {
   const started = Date.now();
   try {
@@ -107,6 +127,82 @@ app.post("/api/auth/logout", async (req, res) => {
       ms: Math.round(Date.now() - started),
     });
     res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+app.post("/api/auth/register", async (req, res) => {
+  const started = Date.now();
+  const route = "/api/auth/register";
+  try {
+    const limited = takeAuthRateLimit(req, route);
+    if (limited) {
+      finishAuth(res, started, route, limited.status, limited.body);
+      return;
+    }
+    const body = req.body ?? {};
+    const result = await registerWithEmail(db, {
+      email: body.email,
+      password: body.password,
+    });
+    finishAuth(res, started, route, result.status, result.body);
+  } catch {
+    finishAuth(res, started, route, 500, { error: "Internal server error" });
+  }
+});
+
+app.get("/api/auth/verify-email", async (req, res) => {
+  const started = Date.now();
+  const route = "/api/auth/verify-email";
+  try {
+    const limited = takeAuthRateLimit(req, route);
+    if (limited) {
+      finishAuth(res, started, route, limited.status, limited.body);
+      return;
+    }
+    const token = typeof req.query.token === "string" ? req.query.token : "";
+    const result = await verifyEmailToken(db, token);
+    if (result.sessionToken) setSessionCookie(res, result.sessionToken);
+    finishAuth(res, started, route, result.status, null, result.redirect);
+  } catch {
+    finishAuth(res, started, route, 500, { error: "Internal server error" });
+  }
+});
+
+app.post("/api/auth/login", async (req, res) => {
+  const started = Date.now();
+  const route = "/api/auth/login";
+  try {
+    const limited = takeAuthRateLimit(req, route);
+    if (limited) {
+      finishAuth(res, started, route, limited.status, limited.body);
+      return;
+    }
+    const body = req.body ?? {};
+    const result = await loginWithEmail(db, {
+      email: body.email,
+      password: body.password,
+    });
+    if (result.sessionToken) setSessionCookie(res, result.sessionToken);
+    finishAuth(res, started, route, result.status, result.body);
+  } catch {
+    finishAuth(res, started, route, 500, { error: "Internal server error" });
+  }
+});
+
+app.post("/api/auth/resend-verification", async (req, res) => {
+  const started = Date.now();
+  const route = "/api/auth/resend-verification";
+  try {
+    const limited = takeAuthRateLimit(req, route);
+    if (limited) {
+      finishAuth(res, started, route, limited.status, limited.body);
+      return;
+    }
+    const body = req.body ?? {};
+    const result = await resendVerificationEmail(db, { email: body.email });
+    finishAuth(res, started, route, result.status, result.body);
+  } catch {
+    finishAuth(res, started, route, 500, { error: "Internal server error" });
   }
 });
 

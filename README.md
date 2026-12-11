@@ -17,7 +17,8 @@ WowSim is a World of Warcraft armory and sim companion. It has a Midnight armory
 - Realm list, cached in memory for 24 hours: `GET /api/realms`
 - Semantic search over the game corpus: `GET /api/search`
 - Grounded Ask from that corpus, with a citation or a refusal: `POST /api/ask`
-- Optional account session, with no registration or Battle.net sign-in routes yet: `GET /api/auth/me`, `POST /api/auth/logout`
+- Email sign-up, verification, and login: `POST /api/auth/register`, `GET /api/auth/verify-email`, `POST /api/auth/login`, `POST /api/auth/resend-verification`
+- Optional account session: `GET /api/auth/me`, `POST /api/auth/logout`
 
 ## API reference
 
@@ -28,6 +29,10 @@ WowSim is a World of Warcraft armory and sim companion. It has a Midnight armory
 | GET | `/api/health` | None | `200` `{ status: "ok", db: "ok", simc }` | `503` `{ status: "ok", db: "error", simc }` |
 | GET | `/api/auth/me` | Cookie `wowsim_session` when signed in | `200` `{ user }`. `user` is `{ id, email, emailVerified, battleTag, hasBattlenet }`, or `null` when signed out. | `500` `{ error: "Internal server error" }` |
 | POST | `/api/auth/logout` | Cookie `wowsim_session` when a session exists | `200` `{ ok: true }`. Deletes the matching session row when one is present, then clears the cookie. | `500` `{ error: "Internal server error" }` |
+| POST | `/api/auth/register` | JSON `{ email, password }`. Password is 8 to 128 characters. | `201` `{ ok: true, message: "Check your email to verify your account" }` | `400` `{ error: "Invalid email" }` or `{ error: "Password must be 8 to 128 characters" }`. `409` `{ error: "An account with that email already exists" }`. `429` `{ error: "Too many attempts, try again later" }`. `503` `{ error: "Email sign-up is not configured yet" }` |
+| GET | `/api/auth/verify-email` | Query `token` | `302` to `{APP_URL}/?verified=1`. Sets the `wowsim_session` cookie. | `302` to `{APP_URL}/?verifyError=invalid` when the token is missing or expired. `429` `{ error: "Too many attempts, try again later" }` |
+| POST | `/api/auth/login` | JSON `{ email, password }` | `200` `{ user }` with the same user shape as `GET /api/auth/me`. Sets the `wowsim_session` cookie. | `400` `{ error: "Invalid email" }` or `{ error: "Password must be 8 to 128 characters" }`. `401` `{ error: "Invalid email or password" }`. `403` `{ error: "Please verify your email before signing in", code: "EMAIL_NOT_VERIFIED" }`. `429` `{ error: "Too many attempts, try again later" }` |
+| POST | `/api/auth/resend-verification` | JSON `{ email }` | `200` `{ ok: true, message: "If that account exists and is unverified, a new verification email was sent" }` | `429` `{ error: "Too many attempts, try again later" }` |
 | GET | `/api/search` | Query `q` (required, trimmed, at most 500 characters) and `game` (`forever` or `midnight`) | `200` `{ results }`. Up to 3 rows from `app_corpus_chunks` for that game. Each result is `{ source, section, content, similarity }`. | `400` `{ error: "Missing q" }`, `{ error: "Question too long" }`, or `{ error: "Invalid game" }`. `500` `{ error: "Search failed" }` |
 | POST | `/api/ask` | JSON body `question` (required, trimmed, at most 500 characters) and `game` (`forever` or `midnight`) | `200` `{ answer, source }`. `source` is `{ document, section }` from the cited excerpt, or `null`. If the corpus has no answer, `answer` is exactly `I don't know` and `source` is `null`. | `400` `{ error: "Missing question" }`, `{ error: "Question too long" }`, `{ error: "Invalid game" }`, or `{ error: "Invalid JSON" }`. `500` `{ error: "Ask failed" }` |
 | GET | `/api/character` | Query `region` (`us` or `eu`), `realm` (required for Midnight), `name`, and `game` (`forever` or `midnight`, default `midnight`) | `200` character JSON: `name`, `level`, `race`, `class`, `activeSpec`, `specs`, `game`, `region`, `realm`, `talentLoadout`, `averageItemLevel`, `items`, `stats`, `renderUrl` | `400` `{ error }` with `Invalid region`, `Invalid game`, `Missing realm`, `Invalid realm`, `Missing name`, or `Invalid name`. `404` `{ error: "Character not found" }`. `501` `{ error: "Forever character lookup isn't available yet" }`. `502` `{ error: "Blizzard request failed" }` |
@@ -45,6 +50,8 @@ Midnight `realm` and `name` must be shorter than 50 characters and may contain U
 
 A request body that is not JSON gets `400` `{ error: "Invalid JSON" }`. Any other unhandled error gets `500` `{ error: "Internal server error" }`.
 
+Email sign-up stores a scrypt password hash and a 24-hour verification token hash. The link in the message is `{API_PUBLIC_URL}/api/auth/verify-email?token=...`. A valid link marks the email verified, starts a session, and redirects to the webapp. Login requires a verified email. Resend answers with the same 200 whether or not that address is registered. Register, verify, login, and resend each allow 10 requests per IP per 15 minutes. Battle.net sign-in is not a route yet.
+
 ## Architecture
 
 ```mermaid
@@ -59,7 +66,7 @@ flowchart LR
   api --> grok[xAI Grok]
 ```
 
-The webapp calls this Express API. Character, realm, gear catalog, and specialization calls use a Blizzard app token from the client-credentials grant, kept in memory until it expires. The season catalog and the specialization list are cached per region for 24 hours. Search and Ask embed the question with `Xenova/bge-small-en-v1.5` and read the nearest rows from Neon Postgres through pgvector. Ask sends those excerpts to the xAI Grok model and returns the answer with the cited document and section. Optional accounts use `users`, `sessions`, `email_verification_tokens`, and `oauth_accounts` in the same database. CORS allows credentials for `CLIENT_ORIGIN`. The session cookie is `wowsim_session`. Email registration and Battle.net sign-in are not routes yet.
+The webapp calls this Express API. Character, realm, gear catalog, and specialization calls use a Blizzard app token from the client-credentials grant, kept in memory until it expires. The season catalog and the specialization list are cached per region for 24 hours. Search and Ask embed the question with `Xenova/bge-small-en-v1.5` and read the nearest rows from Neon Postgres through pgvector. Ask sends those excerpts to the xAI Grok model and returns the answer with the cited document and section. Optional accounts use `users`, `sessions`, `email_verification_tokens`, and `oauth_accounts` in the same database. CORS allows credentials for `CLIENT_ORIGIN`. The session cookie is `wowsim_session`. Verification email is sent through Resend when `RESEND_API_KEY` is set. Battle.net sign-in is not a route yet.
 
 ## Stack
 
@@ -118,6 +125,10 @@ The server listens on `PORT`, or 3000 when `PORT` is unset.
 | `CLIENT_ORIGIN` | Browser origins allowed by CORS. One origin, or a comma-separated list. Credentials are allowed for these origins |
 | `AUTH_COOKIE_DOMAIN` | Optional `Domain` for the `wowsim_session` cookie. Leave blank to omit it |
 | `AUTH_TOKEN_SECRET` | Secret used to encrypt stored OAuth tokens. Required only when those helpers run |
+| `RESEND_API_KEY` | Resend API key for verification email. Leave blank until email sign-up is configured |
+| `AUTH_EMAIL_FROM` | From address for verification email. Blank uses `WoWsim99 <noreply@wowsim99.app>` |
+| `API_PUBLIC_URL` | Public API origin used in the verification link. Blank uses `https://api.wowsim99.app` |
+| `APP_URL` | Webapp origin for verification redirects. Blank uses `https://www.wowsim99.app` |
 | `BLIZZARD_CLIENT_ID` | Blizzard OAuth client id for the app token |
 | `BLIZZARD_CLIENT_SECRET` | Blizzard OAuth client secret for the app token |
 | `XAI_API_KEY` | Key for the xAI answer calls |
