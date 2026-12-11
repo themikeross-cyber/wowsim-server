@@ -21,6 +21,7 @@ const slotNames = {
   TRINKET_2: "trinket2",
   MAIN_HAND: "mainHand",
   OFF_HAND: "offHand",
+  RANGED: "ranged",
 };
 
 const intellectSpecs = new Set(["Holy", "Elemental", "Restoration", "Mistweaver", "Balance"]);
@@ -474,6 +475,7 @@ const slotOrder = [
   "trinket2",
   "mainHand",
   "offHand",
+  "ranged",
 ];
 
 function displayText(value) {
@@ -700,6 +702,80 @@ function activeTalentLoadout(specializations) {
   return typeof code === "string" && code.length > 0 ? code : null;
 }
 
+function mapForeverSpecs(specializations) {
+  const groups = specializations?.specialization_groups ?? [];
+  const active = groups.find((group) => group?.is_active === true) ?? groups[0] ?? null;
+  const trees = [];
+  const talents = [];
+
+  for (const tree of active?.specializations ?? []) {
+    const name = displayText(tree?.specialization_name) || displayText(tree?.specialization?.name);
+    if (!name) continue;
+    const spent = finiteNumber(tree?.spent_points);
+    const points = spent == null ? 0 : Math.round(spent);
+    trees.push({ name, points });
+
+    for (const talent of tree?.talents ?? []) {
+      const talentId = finiteNumber(talent?.talent?.id);
+      const spellId = finiteNumber(talent?.spell_tooltip?.spell?.id);
+      const rank = finiteNumber(talent?.talent_rank);
+      if (talentId == null || spellId == null || rank == null) continue;
+      talents.push({
+        tree: name,
+        talentId: Math.round(talentId),
+        spellId: Math.round(spellId),
+        rank: Math.round(rank),
+      });
+    }
+  }
+
+  let activeSpec = "";
+  let best = 0;
+  for (const tree of trees) {
+    if (tree.points > best) {
+      best = tree.points;
+      activeSpec = tree.name;
+    }
+  }
+
+  return {
+    activeSpec,
+    specs: trees.filter((tree) => tree.points > 0).map((tree) => tree.name),
+    foreverTalents: { trees, talents },
+  };
+}
+
+function professionSkillPoints(entry) {
+  const direct = finiteNumber(entry?.skill_points) ?? finiteNumber(entry?.skillPoints);
+  if (direct != null) return Math.round(direct);
+  let total = 0;
+  let found = false;
+  for (const tier of entry?.tiers ?? []) {
+    const points = finiteNumber(tier?.skill_points) ?? finiteNumber(tier?.skillPoints);
+    if (points == null) continue;
+    total += points;
+    found = true;
+  }
+  return found ? Math.round(total) : 0;
+}
+
+function mapProfessions(payload) {
+  const primaries = Array.isArray(payload?.professions?.primaries)
+    ? payload.professions.primaries
+    : Array.isArray(payload?.primaries)
+      ? payload.primaries
+      : Array.isArray(payload?.professions)
+        ? payload.professions
+        : [];
+  const professions = [];
+  for (const entry of primaries) {
+    const name = displayText(entry?.profession?.name) || displayText(entry?.name);
+    if (!name) continue;
+    professions.push({ name, skillPoints: professionSkillPoints(entry) });
+  }
+  return professions;
+}
+
 function mapSpecs(specializations, summary) {
   const names = [];
   for (const entry of specializations?.specializations ?? []) {
@@ -732,11 +808,12 @@ function averageItemLevel(summary, items) {
   return Math.round(levels.reduce((sum, level) => sum + level, 0) / levels.length);
 }
 
-function buildCharacter(summary, equipment, statistics, specializations, media, name, game, region) {
+export function buildCharacter(summary, equipment, statistics, specializations, media, name, game, region, professions = []) {
   const className = summary?.character_class?.name ?? "";
-  const { activeSpec, specs } = mapSpecs(specializations, summary);
+  const forever = game === "forever";
+  const specInfo = forever ? mapForeverSpecs(specializations) : mapSpecs(specializations, summary);
   const items = mapItems(equipment, game);
-  const talentLoadout = activeTalentLoadout(specializations);
+  const talentLoadout = forever ? null : activeTalentLoadout(specializations);
   const realmName = summary?.realm?.name;
 
   return {
@@ -744,17 +821,18 @@ function buildCharacter(summary, equipment, statistics, specializations, media, 
     level: finiteNumber(summary?.level) == null ? null : Math.round(summary.level),
     race: summary?.race?.name ?? "",
     class: className,
-    activeSpec,
-    specs,
+    activeSpec: specInfo.activeSpec,
+    specs: specInfo.specs,
     game,
     region,
     ...(typeof realmName === "string" && realmName ? { realm: realmName } : {}),
     ...(talentLoadout ? { talentLoadout } : {}),
+    ...(forever ? { foreverTalents: specInfo.foreverTalents, professions } : {}),
     averageItemLevel: averageItemLevel(summary, items),
     items,
-    stats: game === "forever"
+    stats: forever
       ? classicStatBlock(statistics)
-      : statBlock(statistics, className, activeSpec),
+      : statBlock(statistics, className, specInfo.activeSpec),
     renderUrl: renderUrl(media),
   };
 }
@@ -770,9 +848,23 @@ async function loadProfile(region, path, token, namespace, name, game) {
     profileGet(region, `${path}/character-media`, token, { namespace, notFound: "empty" }),
   ]);
 
-  const character = buildCharacter(summary, equipment, statistics, specializations, media, name, game, region);
+  const professions = game === "forever"
+    ? await loadForeverProfessions(region, path, token, namespace, summary)
+    : [];
+  const character = buildCharacter(summary, equipment, statistics, specializations, media, name, game, region, professions);
   await addItemIcons(character.items, region, game, token);
   return character;
+}
+
+async function loadForeverProfessions(region, path, token, namespace, summary) {
+  const embedded = mapProfessions(summary);
+  if (embedded.length > 0) return embedded;
+  try {
+    const payload = await profileGet(region, `${path}/professions`, token, { namespace, notFound: "empty" });
+    return mapProfessions(payload);
+  } catch {
+    return [];
+  }
 }
 
 async function loadForever({ region, name, token }) {
