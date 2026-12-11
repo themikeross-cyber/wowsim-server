@@ -16,7 +16,28 @@ const pool = new Pool({
 
 const app = express();
 
-app.use(cors({ origin: process.env.CLIENT_ORIGIN }));
+function clientOrigins(value) {
+  if (typeof value !== "string") return [];
+  return value
+    .split(",")
+    .map((origin) => origin.trim().replace(/\/+$/, ""))
+    .filter((origin) => origin.length > 0);
+}
+
+function corsOrigin() {
+  const origins = clientOrigins(process.env.CLIENT_ORIGIN);
+  if (origins.length === 0) return undefined;
+  if (origins.length === 1) return origins[0];
+  return function allowClientOrigin(origin, callback) {
+    if (!origin) {
+      callback(null, true);
+      return;
+    }
+    callback(null, origins.includes(origin));
+  };
+}
+
+app.use(cors({ origin: corsOrigin() }));
 app.use(express.json());
 
 app.use((req, res, next) => {

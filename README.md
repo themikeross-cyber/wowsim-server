@@ -103,7 +103,7 @@ The server listens on `PORT`, or 3000 when `PORT` is unset.
 | `PORT` | Port the API listens on |
 | `LOG_LEVEL` | Log level for the JSON logger |
 | `DATABASE_URL` | Postgres connection for health checks, corpus tables, and migrations |
-| `CLIENT_ORIGIN` | Browser origin allowed by CORS |
+| `CLIENT_ORIGIN` | Browser origins allowed by CORS. One origin, or a comma-separated list |
 | `BLIZZARD_CLIENT_ID` | Blizzard OAuth client id for the app token |
 | `BLIZZARD_CLIENT_SECRET` | Blizzard OAuth client secret for the app token |
 | `XAI_API_KEY` | Key for the xAI answer calls |
