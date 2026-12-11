@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { and, eq, gt } from "drizzle-orm";
-import { createSession, createToken, hashPassword, verifyPassword } from "./auth.js";
+import { and, eq, gt, or } from "drizzle-orm";
+import { emailAtRest, hmacIndex } from "./authCrypto.js";
+import { createSession, createToken, hashPassword, openUserRecord, pruneAuthRowsThrottled, verifyPassword } from "./auth.js";
 import { emailVerificationTokens, oauthAccounts, users } from "./db/schema.js";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -11,10 +12,22 @@ const DEFAULT_APP_URL = "https://www.wowsim99.app";
 const RESEND_URL = "https://api.resend.com/emails";
 const RATE_LIMIT = 10;
 const RATE_WINDOW_MS = 15 * 60 * 1000;
+const STRICT_LIMIT = 5;
+const LOGIN_BACKOFF_CAP_MS = 15 * 60 * 1000;
 const RATE_LIMIT_BODY = { error: "Too many attempts, try again later" };
 const RESEND_MESSAGE = "If that account exists and is unverified, a new verification email was sent";
+const REGISTER_MESSAGE = "Check your email to verify your account";
+const STRICT_ROUTES = new Set([
+  "/api/auth/login",
+  "/api/auth/register",
+  "/api/auth/resend-verification",
+  "/api/auth/battlenet",
+  "/api/auth/battlenet/callback",
+]);
 
 const rateBuckets = new Map();
+const strictBuckets = new Map();
+const loginFailures = new Map();
 let dummyPasswordHash;
 
 export class EmailNotConfiguredError extends Error {
@@ -33,7 +46,11 @@ export function normalizeEmail(value) {
 }
 
 export function validatePassword(value) {
-  return typeof value === "string" && value.length >= 8 && value.length <= 128;
+  return typeof value === "string" && value.length >= 10 && value.length <= 128;
+}
+
+export function validateLoginPassword(value) {
+  return typeof value === "string" && value.length <= 128;
 }
 
 function escapeHtml(value) {
@@ -132,8 +149,53 @@ export function takeAuthRateLimit(req, route, now = Date.now()) {
   return { status: 429, body: RATE_LIMIT_BODY };
 }
 
+function retryAfterSeconds(waitMs) {
+  return Math.max(1, Math.ceil(waitMs / 1000));
+}
+
+export function takeStrictAuthRateLimit(req, route, now = Date.now()) {
+  if (!STRICT_ROUTES.has(route)) return null;
+  const key = `strict\n${route}\n${requestIp(req)}`;
+  const recent = (strictBuckets.get(key) ?? []).filter((stamp) => now - stamp < RATE_WINDOW_MS);
+  if (recent.length >= STRICT_LIMIT) {
+    strictBuckets.set(key, recent);
+    return {
+      status: 429,
+      retryAfter: retryAfterSeconds(RATE_WINDOW_MS - (now - recent[0])),
+      body: RATE_LIMIT_BODY,
+    };
+  }
+  recent.push(now);
+  strictBuckets.set(key, recent);
+  return null;
+}
+
+export function noteLoginFailure(emailHash, now = Date.now()) {
+  if (typeof emailHash !== "string" || emailHash.length === 0) return;
+  const count = (loginFailures.get(emailHash)?.count ?? 0) + 1;
+  const delay = Math.min(LOGIN_BACKOFF_CAP_MS, 1000 * (2 ** (count - 1)));
+  loginFailures.set(emailHash, { count, until: now + delay });
+}
+
+export function clearLoginFailure(emailHash) {
+  if (typeof emailHash === "string") loginFailures.delete(emailHash);
+}
+
+export function takeLoginEmailBackoff(emailHash, now = Date.now()) {
+  if (typeof emailHash !== "string" || emailHash.length === 0) return null;
+  const current = loginFailures.get(emailHash);
+  if (!current || current.until <= now) return null;
+  return {
+    status: 429,
+    retryAfter: retryAfterSeconds(current.until - now),
+    body: RATE_LIMIT_BODY,
+  };
+}
+
 export function clearAuthRateLimits() {
   rateBuckets.clear();
+  strictBuckets.clear();
+  loginFailures.clear();
 }
 
 function verificationLink(token) {
@@ -169,19 +231,22 @@ async function findUserByEmail(db, email) {
     .select({
       id: users.id,
       email: users.email,
+      emailHash: users.emailHash,
+      emailEncrypted: users.emailEncrypted,
       emailVerifiedAt: users.emailVerifiedAt,
       passwordHash: users.passwordHash,
       battleTag: users.battleTag,
       oauthAccountId: oauthAccounts.id,
+      battleTagEncrypted: oauthAccounts.battleTagEncrypted,
     })
     .from(users)
     .leftJoin(
       oauthAccounts,
       and(eq(oauthAccounts.userId, users.id), eq(oauthAccounts.provider, "battlenet")),
     )
-    .where(eq(users.email, email))
+    .where(or(eq(users.emailHash, hmacIndex(email)), eq(users.email, email)))
     .limit(1);
-  return rows[0] ?? null;
+  return openUserRecord(db, rows[0] ?? null);
 }
 
 async function passwordMatches(password, passwordHash) {
@@ -204,29 +269,56 @@ async function issueVerificationToken(db, userId) {
   return token;
 }
 
+function registerAccepted() {
+  return { status: 201, body: { ok: true, message: REGISTER_MESSAGE } };
+}
+
 export async function registerWithEmail(db, { email, password, fetchImpl } = {}) {
   const normalized = normalizeEmail(email);
   if (!normalized) return { status: 400, body: { error: "Invalid email" } };
   if (!validatePassword(password)) {
-    return { status: 400, body: { error: "Password must be 8 to 128 characters" } };
+    return { status: 400, body: { error: "Password must be 10 to 128 characters" } };
   }
-  const existing = await findUserByEmail(db, normalized);
-  if (existing) {
-    return { status: 409, body: { error: "An account with that email already exists" } };
+  if (!resendConfigured()) {
+    return { status: 503, body: { error: "Email sign-up is not configured yet" } };
   }
 
-  const passwordHash = await hashPassword(password);
+  await pruneAuthRowsThrottled(db);
+  const [passwordHash, existing] = await Promise.all([
+    hashPassword(password),
+    findUserByEmail(db, normalized),
+  ]);
+  if (existing) {
+    if (!existing.emailVerifiedAt) {
+      try {
+        const token = await issueVerificationToken(db, existing.id);
+        await sendVerificationEmail({
+          to: normalized,
+          verifyUrl: verificationLink(token),
+          fetchImpl,
+        });
+      } catch {
+        // The response stays the same when the address is already registered.
+      }
+    }
+    return registerAccepted();
+  }
+
+  const stored = emailAtRest(normalized);
   let userId;
   try {
     const inserted = await db
       .insert(users)
-      .values({ email: normalized, passwordHash })
+      .values({
+        email: stored.email,
+        emailHash: stored.emailHash,
+        emailEncrypted: stored.emailEncrypted,
+        passwordHash,
+      })
       .returning({ id: users.id });
     userId = inserted[0]?.id;
   } catch (err) {
-    if (isUniqueViolation(err)) {
-      return { status: 409, body: { error: "An account with that email already exists" } };
-    }
+    if (isUniqueViolation(err)) return registerAccepted();
     throw err;
   }
   if (userId == null) throw new Error("Could not create account");
@@ -246,14 +338,12 @@ export async function registerWithEmail(db, { email, password, fetchImpl } = {})
     throw err;
   }
 
-  return {
-    status: 201,
-    body: { ok: true, message: "Check your email to verify your account" },
-  };
+  return registerAccepted();
 }
 
 export async function verifyEmailToken(db, token) {
   const invalid = { status: 302, redirect: appRedirect("verifyError=invalid") };
+  await pruneAuthRowsThrottled(db);
   if (typeof token !== "string" || token.length === 0) return invalid;
   const rows = await db
     .select({
@@ -279,10 +369,11 @@ export async function verifyEmailToken(db, token) {
 export async function loginWithEmail(db, { email, password } = {}) {
   const normalized = normalizeEmail(email);
   if (!normalized) return { status: 400, body: { error: "Invalid email" } };
-  if (!validatePassword(password)) {
-    return { status: 400, body: { error: "Password must be 8 to 128 characters" } };
+  if (!validateLoginPassword(password)) {
+    return { status: 400, body: { error: "Password must be at most 128 characters" } };
   }
 
+  await pruneAuthRowsThrottled(db);
   const user = await findUserByEmail(db, normalized);
   const matches = await passwordMatches(password, user?.passwordHash);
   if (!user || !matches) {
@@ -306,6 +397,7 @@ export async function resendVerificationEmail(db, { email, fetchImpl } = {}) {
   const ok = { status: 200, body: { ok: true, message: RESEND_MESSAGE } };
   const normalized = normalizeEmail(email);
   if (!normalized || !resendConfigured()) return ok;
+  await pruneAuthRowsThrottled(db);
   const user = await findUserByEmail(db, normalized);
   if (!user || user.emailVerifiedAt) return ok;
 

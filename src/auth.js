@@ -6,13 +6,16 @@ import {
   scrypt,
   timingSafeEqual,
 } from "node:crypto";
-import { and, eq, gt } from "drizzle-orm";
-import { oauthAccounts, sessions, users } from "./db/schema.js";
+import { and, eq, gt, lt } from "drizzle-orm";
+import { decryptField, encryptField, hmacIndex } from "./authCrypto.js";
+import { emailVerificationTokens, oauthAccounts, sessions, users } from "./db/schema.js";
 
 const PASSWORD_KEYLEN = 64;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 const COOKIE_NAME = "wowsim_session";
+const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+let lastPruneAt = 0;
 
 function scryptAsync(password, salt) {
   return new Promise((resolve, reject) => {
@@ -49,7 +52,32 @@ function hashToken(token) {
   return createHash("sha256").update(token).digest("hex");
 }
 
+export async function pruneExpiredAuthRows(db, now = new Date()) {
+  if (typeof db?.delete !== "function") return;
+  await db.delete(sessions).where(lt(sessions.expiresAt, now));
+  await db.delete(emailVerificationTokens).where(lt(emailVerificationTokens.expiresAt, now));
+}
+
+export async function pruneAuthRowsThrottled(db, now = Date.now()) {
+  if (now - lastPruneAt < PRUNE_INTERVAL_MS) return;
+  lastPruneAt = now;
+  try {
+    await pruneExpiredAuthRows(db, new Date(now));
+  } catch {
+    // Expired-row cleanup must not fail the auth write that triggered it.
+  }
+}
+
+export function startAuthCleanup(db) {
+  const timer = setInterval(() => {
+    pruneExpiredAuthRows(db).catch(() => {});
+  }, PRUNE_INTERVAL_MS);
+  if (typeof timer.unref === "function") timer.unref();
+  return timer;
+}
+
 export async function createSession(db, userId) {
+  await pruneAuthRowsThrottled(db);
   const { token, tokenHash } = createToken();
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
   await db.insert(sessions).values({ userId, tokenHash, expiresAt });
@@ -81,9 +109,12 @@ export async function readSessionUser(db, req) {
     .select({
       id: users.id,
       email: users.email,
+      emailHash: users.emailHash,
+      emailEncrypted: users.emailEncrypted,
       emailVerifiedAt: users.emailVerifiedAt,
       battleTag: users.battleTag,
       oauthAccountId: oauthAccounts.id,
+      battleTagEncrypted: oauthAccounts.battleTagEncrypted,
     })
     .from(sessions)
     .innerJoin(users, eq(users.id, sessions.userId))
@@ -95,13 +126,68 @@ export async function readSessionUser(db, req) {
     .limit(1);
   const row = rows[0];
   if (!row) return null;
+  const opened = await openUserRecord(db, row);
   return {
-    id: row.id,
-    email: row.email,
-    emailVerified: Boolean(row.emailVerifiedAt),
-    battleTag: row.battleTag,
-    hasBattlenet: row.oauthAccountId != null,
+    id: opened.id,
+    email: opened.email,
+    emailVerified: Boolean(opened.emailVerifiedAt),
+    battleTag: opened.battleTag,
+    hasBattlenet: opened.oauthAccountId != null,
   };
+}
+
+function revealedEmail(row) {
+  if (typeof row.emailEncrypted === "string" && row.emailEncrypted.length > 0) {
+    try {
+      return decryptField(row.emailEncrypted).trim().toLowerCase();
+    } catch {
+      // Fall through to a leftover plaintext column.
+    }
+  }
+  if (typeof row.email === "string" && row.email.length > 0) return row.email.trim().toLowerCase();
+  return null;
+}
+
+function revealedBattleTag(row) {
+  if (typeof row.battleTagEncrypted === "string" && row.battleTagEncrypted.length > 0) {
+    try {
+      return decryptField(row.battleTagEncrypted);
+    } catch {
+      // Fall through to a leftover plaintext column.
+    }
+  }
+  if (typeof row.battleTag === "string" && row.battleTag.length > 0) return row.battleTag;
+  return null;
+}
+
+export async function openUserRecord(db, row) {
+  if (!row) return null;
+  const email = revealedEmail(row);
+  const battleTag = revealedBattleTag(row);
+  if (typeof db?.update === "function") {
+    try {
+      if (typeof row.email === "string" && row.email.length > 0 && email) {
+        await db.update(users).set({
+          email: null,
+          emailHash: hmacIndex(email),
+          emailEncrypted: encryptField(email),
+        }).where(eq(users.id, row.id));
+      }
+      const leftoverTag = typeof row.battleTag === "string" && row.battleTag.length > 0;
+      const storedTag = typeof row.battleTagEncrypted === "string" && row.battleTagEncrypted.length > 0;
+      if (leftoverTag && battleTag && row.oauthAccountId != null && !storedTag) {
+        await db.update(oauthAccounts).set({
+          battleTagEncrypted: encryptField(battleTag),
+        }).where(eq(oauthAccounts.id, row.oauthAccountId));
+        await db.update(users).set({ battleTag: null }).where(eq(users.id, row.id));
+      } else if (leftoverTag && storedTag) {
+        await db.update(users).set({ battleTag: null }).where(eq(users.id, row.id));
+      }
+    } catch {
+      // A missing key or a fake db must still return the row the caller already has.
+    }
+  }
+  return { ...row, email, battleTag };
 }
 
 export async function deleteSession(db, req) {

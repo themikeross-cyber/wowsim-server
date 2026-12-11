@@ -25,13 +25,13 @@ test("normalizeEmail trims, lowercases, and rejects invalid or oversized address
   assert.equal(normalizeEmail(null), null);
 });
 
-test("validatePassword accepts only strings of 8 to 128 characters", () => {
-  assert.equal(validatePassword("a".repeat(7)), false);
-  assert.equal(validatePassword("a".repeat(8)), true);
+test("validatePassword accepts only strings of 10 to 128 characters", () => {
+  assert.equal(validatePassword("a".repeat(9)), false);
+  assert.equal(validatePassword("a".repeat(10)), true);
   assert.equal(validatePassword("a".repeat(128)), true);
   assert.equal(validatePassword("a".repeat(129)), false);
-  assert.equal(validatePassword(" 1234567"), true);
-  assert.equal(validatePassword(12345678), false);
+  assert.equal(validatePassword(" 123456789"), true);
+  assert.equal(validatePassword(1234567890), false);
 });
 
 test("auth rate limit allows 10 requests per ip and route in 15 minutes", () => {

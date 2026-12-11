@@ -4,7 +4,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import express from "express";
 import pg from "pg";
 import { answerQuestion, isGame } from "./ask.js";
-import { clearSessionCookie, deleteSession, readSessionUser, setSessionCookie } from "./auth.js";
+import { clearSessionCookie, deleteSession, readSessionUser, setSessionCookie, startAuthCleanup } from "./auth.js";
 import {
   battlenetAppUrl,
   battlenetConfigured,
@@ -16,13 +16,20 @@ import {
   setBattlenetStateCookie,
   signInWithBattlenet,
 } from "./authBattlenet.js";
+import { hmacIndex } from "./authCrypto.js";
 import {
+  clearLoginFailure,
   loginWithEmail,
+  normalizeEmail,
+  noteLoginFailure,
   registerWithEmail,
   resendVerificationEmail,
   takeAuthRateLimit,
+  takeLoginEmailBackoff,
+  takeStrictAuthRateLimit,
   verifyEmailToken,
 } from "./authEmail.js";
+import { authNoStore, authOriginGuard, securityHeaders, setRetryAfter } from "./httpSecurity.js";
 import { BlizzardFailure, CharacterNotFound, ForeverUnavailable, fetchCharacter, fetchRealms, isRegion, validateCharacterQuery } from "./character.js";
 import { fetchGearCatalog } from "./gearCatalog.js";
 import { isItemSlot, selectGearCandidates } from "./gearCandidates.js";
@@ -49,7 +56,11 @@ setSimFinishedHandler((job) => Promise.all(
 ));
 
 const app = express();
+app.disable("x-powered-by");
 app.set("trust proxy", 1);
+app.use(securityHeaders);
+app.use(authNoStore);
+startAuthCleanup(db);
 
 function clientOrigins(value) {
   if (typeof value !== "string") return [];
@@ -74,6 +85,7 @@ function corsOrigin() {
 
 app.use(cors({ origin: corsOrigin(), credentials: true }));
 app.use(express.json());
+app.use(authOriginGuard);
 
 app.use((req, res, next) => {
   const method = req.method;
@@ -95,6 +107,7 @@ app.use((req, res, next) => {
 });
 
 function finishAuth(res, started, route, status, payload, redirect, extra) {
+  if (status === 429) setRetryAfter(res, extra?.retryAfter);
   const details = {
     route,
     status,
@@ -109,6 +122,24 @@ function finishAuth(res, started, route, status, payload, redirect, extra) {
     return;
   }
   res.status(status).json(payload);
+}
+
+function blockedAuthAttempt(req, route, emailHash) {
+  if (emailHash) {
+    const emailBlock = takeLoginEmailBackoff(emailHash);
+    if (emailBlock) return emailBlock;
+  }
+  return takeStrictAuthRateLimit(req, route) || takeAuthRateLimit(req, route);
+}
+
+function loginEmailHash(email) {
+  const normalized = normalizeEmail(email);
+  if (!normalized) return null;
+  try {
+    return hmacIndex(normalized);
+  } catch {
+    return null;
+  }
 }
 
 app.get("/api/auth/me", async (req, res) => {
@@ -156,9 +187,9 @@ app.post("/api/auth/register", async (req, res) => {
   const started = Date.now();
   const route = "/api/auth/register";
   try {
-    const limited = takeAuthRateLimit(req, route);
+    const limited = blockedAuthAttempt(req, route);
     if (limited) {
-      finishAuth(res, started, route, limited.status, limited.body);
+      finishAuth(res, started, route, limited.status, limited.body, null, { retryAfter: limited.retryAfter });
       return;
     }
     const body = req.body ?? {};
@@ -194,16 +225,19 @@ app.post("/api/auth/login", async (req, res) => {
   const started = Date.now();
   const route = "/api/auth/login";
   try {
-    const limited = takeAuthRateLimit(req, route);
+    const body = req.body ?? {};
+    const emailHash = loginEmailHash(body.email);
+    const limited = blockedAuthAttempt(req, route, emailHash);
     if (limited) {
-      finishAuth(res, started, route, limited.status, limited.body);
+      finishAuth(res, started, route, limited.status, limited.body, null, { retryAfter: limited.retryAfter });
       return;
     }
-    const body = req.body ?? {};
     const result = await loginWithEmail(db, {
       email: body.email,
       password: body.password,
     });
+    if (result.status === 401 && emailHash) noteLoginFailure(emailHash);
+    if (result.status === 200 && emailHash) clearLoginFailure(emailHash);
     if (result.sessionToken) setSessionCookie(res, result.sessionToken);
     finishAuth(res, started, route, result.status, result.body);
   } catch {
@@ -215,9 +249,9 @@ app.post("/api/auth/resend-verification", async (req, res) => {
   const started = Date.now();
   const route = "/api/auth/resend-verification";
   try {
-    const limited = takeAuthRateLimit(req, route);
+    const limited = blockedAuthAttempt(req, route);
     if (limited) {
-      finishAuth(res, started, route, limited.status, limited.body);
+      finishAuth(res, started, route, limited.status, limited.body, null, { retryAfter: limited.retryAfter });
       return;
     }
     const body = req.body ?? {};
@@ -231,6 +265,11 @@ app.post("/api/auth/resend-verification", async (req, res) => {
 app.get("/api/auth/battlenet", (req, res) => {
   const started = Date.now();
   const route = "/api/auth/battlenet";
+  const limited = blockedAuthAttempt(req, route);
+  if (limited) {
+    finishAuth(res, started, route, limited.status, limited.body, null, { retryAfter: limited.retryAfter });
+    return;
+  }
   const rawRegion = typeof req.query.region === "string" ? req.query.region.trim().toLowerCase() : "";
   const region = normalizeBattlenetRegion(rawRegion);
   if (!region) {
@@ -250,6 +289,11 @@ app.get("/api/auth/battlenet/callback", async (req, res) => {
   const started = Date.now();
   const route = "/api/auth/battlenet/callback";
   clearBattlenetStateCookie(res);
+  const limited = blockedAuthAttempt(req, route);
+  if (limited) {
+    finishAuth(res, started, route, limited.status, limited.body, null, { retryAfter: limited.retryAfter });
+    return;
+  }
   try {
     const code = typeof req.query.code === "string" ? req.query.code : "";
     const state = typeof req.query.state === "string" ? req.query.state : "";

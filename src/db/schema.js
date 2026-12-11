@@ -43,6 +43,8 @@ export const appCorpusChunks = pgTable(
 export const users = pgTable("users", {
   id: serial("id").primaryKey(),
   email: text("email").unique(),
+  emailHash: text("email_hash").unique(),
+  emailEncrypted: text("email_encrypted"),
   emailVerifiedAt: timestamp("email_verified_at"),
   passwordHash: text("password_hash"),
   battleTag: text("battle_tag"),
@@ -82,6 +84,7 @@ export const oauthAccounts = pgTable(
     refreshTokenEnc: text("refresh_token_enc"),
     tokenExpiresAt: timestamp("token_expires_at"),
     region: text("region"),
+    battleTagEncrypted: text("battle_tag_encrypted"),
     createdAt: timestamp("created_at").defaultNow(),
   },
   (table) => [

@@ -1,6 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { and, desc, eq } from "drizzle-orm";
-import { createSession, decryptToken, encryptToken, readSessionUser } from "./auth.js";
+import { encryptField } from "./authCrypto.js";
+import { createSession, decryptToken, encryptToken, pruneAuthRowsThrottled, readSessionUser } from "./auth.js";
 import { oauthAccounts, users } from "./db/schema.js";
 
 const STATE_COOKIE = "wowsim_bnet_state";
@@ -255,13 +256,16 @@ function tokenExpiresAt(expiresIn) {
   return new Date(Date.now() + expiresIn * 1000);
 }
 
-function accountFields({ accessToken, refreshToken, expiresIn, region }) {
+function accountFields({ accessToken, refreshToken, expiresIn, region, battleTag }) {
   const fields = {
     accessTokenEnc: encryptToken(accessToken),
     tokenExpiresAt: tokenExpiresAt(expiresIn),
     region,
   };
   if (refreshToken) fields.refreshTokenEnc = encryptToken(refreshToken);
+  if (typeof battleTag === "string" && battleTag.length > 0) {
+    fields.battleTagEncrypted = encryptField(battleTag);
+  }
   return fields;
 }
 
@@ -270,6 +274,7 @@ export async function signInWithBattlenet(db, { code, queryState, cookieHeader, 
   const parsed = validateBattlenetState(readCookie(cookieHeader, STATE_COOKIE), queryState);
   if (typeof code !== "string" || code.length === 0 || !parsed) return failure;
 
+  await pruneAuthRowsThrottled(db);
   const token = await exchangeCodeForToken({ code, fetchImpl });
   const profile = await fetchBattleNetUserInfo({ accessToken: token.accessToken, fetchImpl });
   const fields = accountFields({
@@ -277,6 +282,7 @@ export async function signInWithBattlenet(db, { code, queryState, cookieHeader, 
     refreshToken: token.refreshToken,
     expiresIn: token.expiresIn,
     region: parsed.region,
+    battleTag: profile.battleTag,
   });
 
   const existingRows = await db
@@ -293,7 +299,9 @@ export async function signInWithBattlenet(db, { code, queryState, cookieHeader, 
   if (existing) {
     userId = existing.userId;
     await db.update(oauthAccounts).set(fields).where(eq(oauthAccounts.id, existing.id));
-    await db.update(users).set({ battleTag: profile.battleTag }).where(eq(users.id, userId));
+    if (fields.battleTagEncrypted) {
+      await db.update(users).set({ battleTag: null }).where(eq(users.id, userId));
+    }
   } else {
     const sessionUser = await readSessionUser(db, req);
     if (sessionUser) {
@@ -304,11 +312,11 @@ export async function signInWithBattlenet(db, { code, queryState, cookieHeader, 
         providerAccountId: profile.sub,
         ...fields,
       });
-      await db.update(users).set({ battleTag: profile.battleTag }).where(eq(users.id, userId));
+      await db.update(users).set({ battleTag: null }).where(eq(users.id, userId));
     } else {
       const inserted = await db.insert(users).values({
         email: null,
-        battleTag: profile.battleTag,
+        battleTag: null,
       }).returning({ id: users.id });
       userId = inserted[0]?.id;
       if (userId == null) throw new BattleNetFailure();
