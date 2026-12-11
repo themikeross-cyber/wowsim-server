@@ -8,6 +8,7 @@ import {
   sendVerificationEmail,
   takeAuthRateLimit,
   validatePassword,
+  verificationEmailPayload,
 } from "./authEmail.js";
 
 const WINDOW_MS = 15 * 60 * 1000;
@@ -62,6 +63,29 @@ test("auth rate limit allows 10 requests per ip and route in 15 minutes", () => 
   });
 });
 
+test("verification email HTML brands WoWsim99 and keeps the link inside the button", () => {
+  const verifyUrl = "https://api.wowsim99.app/api/auth/verify-email?token=abc&next=1";
+  const payload = verificationEmailPayload({ to: "ada@example.com", verifyUrl });
+  const escapedUrl = verifyUrl.replaceAll("&", "&amp;");
+  assert.equal(payload.subject, "Verify your WoWsim99 account");
+  assert.equal(payload.html.includes(`href="${escapedUrl}"`), true);
+  assert.equal(payload.html.includes(">Verify Email<"), true);
+  assert.equal(payload.html.includes("WOWSIM99"), true);
+  assert.equal(payload.html.includes("World of Warcraft Armory &amp; Simulator"), true);
+  assert.equal(payload.html.includes("Verify your email address"), true);
+  assert.equal(payload.html.includes("WoWsim99 · wowsim99.app"), true);
+  assert.equal(payload.html.includes("#080604"), true);
+  assert.equal(payload.html.includes("#120e0b"), true);
+  assert.equal(payload.html.includes("#d8b24c"), true);
+  const visibleHtml = payload.html.replace(/href="[^"]*"/g, "");
+  assert.equal(visibleHtml.includes(verifyUrl), false);
+  assert.equal(visibleHtml.includes(escapedUrl), false);
+  assert.equal(visibleHtml.includes("token=abc"), false);
+  assert.equal(payload.text.includes(verifyUrl), true);
+  assert.equal(payload.text.includes("WOWSIM99"), true);
+  assert.equal(payload.text.split(verifyUrl).length, 2);
+});
+
 test("sendVerificationEmail posts the verification link and refuses a missing Resend key", async () => {
   const previousKey = process.env.RESEND_API_KEY;
   const previousFrom = process.env.AUTH_EMAIL_FROM;
@@ -103,8 +127,15 @@ test("sendVerificationEmail posts the verification link and refuses a missing Re
     assert.equal(payload.to, "ada@example.com");
     assert.equal(payload.subject, "Verify your WoWsim99 account");
     assert.equal(payload.text.includes(verifyUrl), true);
-    assert.equal(payload.html.includes("token=abc&amp;next=1"), true);
+    assert.equal(payload.text.includes("This link expires in 24 hours."), true);
+    const escapedUrl = verifyUrl.replaceAll("&", "&amp;");
+    assert.equal(payload.html.includes(`href="${escapedUrl}"`), true);
+    assert.equal(payload.html.includes(">Verify Email<"), true);
+    assert.equal(payload.html.includes("WOWSIM99"), true);
     assert.equal(payload.html.includes(verifyUrl), false);
+    const visibleHtml = payload.html.replace(/href="[^"]*"/g, "");
+    assert.equal(visibleHtml.includes(escapedUrl), false);
+    assert.equal(visibleHtml.includes("token=abc"), false);
 
     process.env.AUTH_EMAIL_FROM = "WoWsim99 <hello@wowsim99.app>";
     seen.length = 0;
