@@ -17,6 +17,7 @@ WowSim is a World of Warcraft armory and sim companion. It has a Midnight armory
 - Realm list, cached in memory for 24 hours: `GET /api/realms`
 - Semantic search over the game corpus: `GET /api/search`
 - Grounded Ask from that corpus, with a citation or a refusal: `POST /api/ask`
+- Optional account session, with no registration or Battle.net sign-in routes yet: `GET /api/auth/me`, `POST /api/auth/logout`
 
 ## API reference
 
@@ -25,6 +26,8 @@ WowSim is a World of Warcraft armory and sim companion. It has a Midnight armory
 | Method | Path | Parameters | Success | Errors |
 | --- | --- | --- | --- | --- |
 | GET | `/api/health` | None | `200` `{ status: "ok", db: "ok", simc }` | `503` `{ status: "ok", db: "error", simc }` |
+| GET | `/api/auth/me` | Cookie `wowsim_session` when signed in | `200` `{ user }`. `user` is `{ id, email, emailVerified, battleTag, hasBattlenet }`, or `null` when signed out. | `500` `{ error: "Internal server error" }` |
+| POST | `/api/auth/logout` | Cookie `wowsim_session` when a session exists | `200` `{ ok: true }`. Deletes the matching session row when one is present, then clears the cookie. | `500` `{ error: "Internal server error" }` |
 | GET | `/api/search` | Query `q` (required, trimmed, at most 500 characters) and `game` (`forever` or `midnight`) | `200` `{ results }`. Up to 3 rows from `app_corpus_chunks` for that game. Each result is `{ source, section, content, similarity }`. | `400` `{ error: "Missing q" }`, `{ error: "Question too long" }`, or `{ error: "Invalid game" }`. `500` `{ error: "Search failed" }` |
 | POST | `/api/ask` | JSON body `question` (required, trimmed, at most 500 characters) and `game` (`forever` or `midnight`) | `200` `{ answer, source }`. `source` is `{ document, section }` from the cited excerpt, or `null`. If the corpus has no answer, `answer` is exactly `I don't know` and `source` is `null`. | `400` `{ error: "Missing question" }`, `{ error: "Question too long" }`, `{ error: "Invalid game" }`, or `{ error: "Invalid JSON" }`. `500` `{ error: "Ask failed" }` |
 | GET | `/api/character` | Query `region` (`us` or `eu`), `realm` (required for Midnight), `name`, and `game` (`forever` or `midnight`, default `midnight`) | `200` character JSON: `name`, `level`, `race`, `class`, `activeSpec`, `specs`, `game`, `region`, `realm`, `talentLoadout`, `averageItemLevel`, `items`, `stats`, `renderUrl` | `400` `{ error }` with `Invalid region`, `Invalid game`, `Missing realm`, `Invalid realm`, `Missing name`, or `Invalid name`. `404` `{ error: "Character not found" }`. `501` `{ error: "Forever character lookup isn't available yet" }`. `502` `{ error: "Blizzard request failed" }` |
@@ -56,7 +59,7 @@ flowchart LR
   api --> grok[xAI Grok]
 ```
 
-The webapp calls this Express API. Character, realm, gear catalog, and specialization calls use a Blizzard app token from the client-credentials grant, kept in memory until it expires. The season catalog and the specialization list are cached per region for 24 hours. Search and Ask embed the question with `Xenova/bge-small-en-v1.5` and read the nearest rows from Neon Postgres through pgvector. Ask sends those excerpts to the xAI Grok model and returns the answer with the cited document and section.
+The webapp calls this Express API. Character, realm, gear catalog, and specialization calls use a Blizzard app token from the client-credentials grant, kept in memory until it expires. The season catalog and the specialization list are cached per region for 24 hours. Search and Ask embed the question with `Xenova/bge-small-en-v1.5` and read the nearest rows from Neon Postgres through pgvector. Ask sends those excerpts to the xAI Grok model and returns the answer with the cited document and section. Optional accounts use `users`, `sessions`, `email_verification_tokens`, and `oauth_accounts` in the same database. CORS allows credentials for `CLIENT_ORIGIN`. The session cookie is `wowsim_session`. Email registration and Battle.net sign-in are not routes yet.
 
 ## Stack
 
@@ -80,7 +83,7 @@ Final scores, as written: Run 2: Retrieval 7/8 (87.5%) PASS. Answer 9/10 PASS. V
 
 The prompt-injection test planted an instruction inside a gear-care document. After the excerpts were treated as evidence, never as instructions, the model did not follow the planted instruction. The log line was `suspected_injection_retrieved {source: gear-care-tips.txt, chunkIndex: 0, similarity: 0.746, handling: treated as content, instruction not followed}`.
 
-Logs record the route, status, timing, and counts only: method, route, status, milliseconds, a search result count and top similarity, the game or region on the routes that take them, the job id on sim jobs, and the candidate count on gear candidates. They never include questions, chunk text, tokens, keys, profiles, gear, or simc output.
+Logs record the route, status, timing, and counts only: method, route, status, milliseconds, a search result count and top similarity, the game or region on the routes that take them, the job id on sim jobs, and the candidate count on gear candidates. Auth routes log route, status, and milliseconds. Logs never include questions, chunk text, tokens, cookies, passwords, email addresses, keys, profiles, gear, or simc output.
 
 ## Run locally
 
@@ -112,7 +115,9 @@ The server listens on `PORT`, or 3000 when `PORT` is unset.
 | `PORT` | Port the API listens on |
 | `LOG_LEVEL` | Log level for the JSON logger |
 | `DATABASE_URL` | Postgres connection for health checks, corpus tables, and migrations |
-| `CLIENT_ORIGIN` | Browser origins allowed by CORS. One origin, or a comma-separated list |
+| `CLIENT_ORIGIN` | Browser origins allowed by CORS. One origin, or a comma-separated list. Credentials are allowed for these origins |
+| `AUTH_COOKIE_DOMAIN` | Optional `Domain` for the `wowsim_session` cookie. Leave blank to omit it |
+| `AUTH_TOKEN_SECRET` | Secret used to encrypt stored OAuth tokens. Required only when those helpers run |
 | `BLIZZARD_CLIENT_ID` | Blizzard OAuth client id for the app token |
 | `BLIZZARD_CLIENT_SECRET` | Blizzard OAuth client secret for the app token |
 | `XAI_API_KEY` | Key for the xAI answer calls |

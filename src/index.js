@@ -1,8 +1,10 @@
 import "dotenv/config";
 import cors from "cors";
+import { drizzle } from "drizzle-orm/node-postgres";
 import express from "express";
 import pg from "pg";
 import { answerQuestion, isGame } from "./ask.js";
+import { clearSessionCookie, deleteSession, readSessionUser } from "./auth.js";
 import { BlizzardFailure, CharacterNotFound, ForeverUnavailable, fetchCharacter, fetchRealms, isRegion, validateCharacterQuery } from "./character.js";
 import { fetchGearCatalog } from "./gearCatalog.js";
 import { isItemSlot, selectGearCandidates } from "./gearCandidates.js";
@@ -19,6 +21,8 @@ const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: true,
 });
+
+const db = drizzle(pool);
 
 const app = express();
 
@@ -43,7 +47,7 @@ function corsOrigin() {
   };
 }
 
-app.use(cors({ origin: corsOrigin() }));
+app.use(cors({ origin: corsOrigin(), credentials: true }));
 app.use(express.json());
 
 app.use((req, res, next) => {
@@ -63,6 +67,47 @@ app.use((req, res, next) => {
   });
 
   next();
+});
+
+app.get("/api/auth/me", async (req, res) => {
+  const started = Date.now();
+  try {
+    const user = await readSessionUser(db, req);
+    log.info("auth_request", {
+      route: "/api/auth/me",
+      status: 200,
+      ms: Math.round(Date.now() - started),
+    });
+    res.status(200).json({ user });
+  } catch {
+    log.info("auth_request", {
+      route: "/api/auth/me",
+      status: 500,
+      ms: Math.round(Date.now() - started),
+    });
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+app.post("/api/auth/logout", async (req, res) => {
+  const started = Date.now();
+  try {
+    await deleteSession(db, req);
+    clearSessionCookie(res);
+    log.info("auth_request", {
+      route: "/api/auth/logout",
+      status: 200,
+      ms: Math.round(Date.now() - started),
+    });
+    res.status(200).json({ ok: true });
+  } catch {
+    log.info("auth_request", {
+      route: "/api/auth/logout",
+      status: 500,
+      ms: Math.round(Date.now() - started),
+    });
+    res.status(500).json({ error: "Internal server error" });
+  }
 });
 
 app.get("/api/health", async (_req, res) => {
