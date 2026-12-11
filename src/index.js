@@ -4,7 +4,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import express from "express";
 import pg from "pg";
 import { answerQuestion, isGame } from "./ask.js";
-import { clearSessionCookie, deleteSession, readSessionUser, setSessionCookie, startAuthCleanup } from "./auth.js";
+import { clearSessionCookie, deleteSession, handleDeleteAccount, readSessionUser, setSessionCookie, startAuthCleanup } from "./auth.js";
 import {
   battlenetAppUrl,
   battlenetConfigured,
@@ -29,6 +29,7 @@ import {
   takeStrictAuthRateLimit,
   verifyEmailToken,
 } from "./authEmail.js";
+import { handleContact } from "./contact.js";
 import { authNoStore, authOriginGuard, securityHeaders, setRetryAfter } from "./httpSecurity.js";
 import { BlizzardFailure, CharacterNotFound, ForeverUnavailable, fetchCharacter, fetchRealms, isRegion, validateCharacterQuery } from "./character.js";
 import { fetchGearCatalog } from "./gearCatalog.js";
@@ -160,6 +161,20 @@ app.get("/api/auth/me", async (req, res) => {
     });
     res.status(500).json({ error: "Internal server error" });
   }
+});
+
+app.delete("/api/auth/account", async (req, res) => {
+  const started = Date.now();
+  try {
+    await handleDeleteAccount(req, res, db);
+  } catch {
+    if (!res.headersSent) res.status(500).json({ error: "Internal server error" });
+  }
+  log.info("auth_request", {
+    route: "/api/auth/account",
+    status: res.statusCode,
+    ms: Math.round(Date.now() - started),
+  });
 });
 
 app.post("/api/auth/logout", async (req, res) => {
@@ -352,6 +367,20 @@ app.delete("/api/auth/history", async (req, res) => {
   } catch {
     finishAuth(res, started, route, 500, { error: "Internal server error" });
   }
+});
+
+app.post("/api/contact", async (req, res) => {
+  const started = Date.now();
+  try {
+    await handleContact(req, res);
+  } catch {
+    if (!res.headersSent) res.status(500).json({ error: "Internal server error" });
+  }
+  log.info("contact_request", {
+    route: "/api/contact",
+    status: res.statusCode,
+    ms: Math.round(Date.now() - started),
+  });
 });
 
 app.get("/api/health", async (_req, res) => {

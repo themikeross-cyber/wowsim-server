@@ -60,10 +60,15 @@ export function authNoStore(req, res, next) {
   next();
 }
 
+function requiresOriginGuard(path, method) {
+  if (!STATE_CHANGING.has(method)) return false;
+  return path.startsWith("/api/auth/") || path === "/api/contact";
+}
+
 export function authOriginGuard(req, res, next) {
   const path = req.path || "";
   const method = String(req.method || "GET").toUpperCase();
-  if (!path.startsWith("/api/auth/") || !STATE_CHANGING.has(method)) {
+  if (!requiresOriginGuard(path, method)) {
     next();
     return;
   }

@@ -196,6 +196,19 @@ export async function deleteSession(db, req) {
   await db.delete(sessions).where(eq(sessions.tokenHash, hashToken(token)));
 }
 
+export async function deleteUserAccount(db, req) {
+  const user = await readSessionUser(db, req);
+  if (!user) return { status: 401, body: { error: "Not signed in" } };
+  await db.delete(users).where(eq(users.id, user.id));
+  return { status: 200, body: { ok: true } };
+}
+
+export async function handleDeleteAccount(req, res, db) {
+  const result = await deleteUserAccount(db, req);
+  if (result.status === 200) clearSessionCookie(res);
+  res.status(result.status).json(result.body);
+}
+
 function cookieDomain() {
   const domain = process.env.AUTH_COOKIE_DOMAIN;
   if (typeof domain !== "string") return null;
