@@ -93,6 +93,38 @@ export function foreverSlug(name) {
   return `${slug}-forever`;
 }
 
+function titleCaseWord(word) {
+  if (typeof word !== "string" || word.length === 0) return "";
+  return word.charAt(0).toLocaleUpperCase("en-US") + word.slice(1).toLocaleLowerCase("en-US");
+}
+
+function isSingleWord(value) {
+  return value.length > 0 && !/\s/.test(value) && !value.includes("-");
+}
+
+export function foreverDisplayName(character, characterSlug) {
+  const rawName = typeof character?.name === "string" ? character.name.trim() : "";
+  const surname = typeof character?.surname === "string" ? character.surname.trim() : "";
+  if (surname) {
+    const first = rawName.split(/\s+/)[0] || "";
+    const last = surname.split(/\s+/).filter(Boolean).map(titleCaseWord).join(" ");
+    return [titleCaseWord(first), last].filter(Boolean).join(" ");
+  }
+  if (!isSingleWord(rawName) || typeof characterSlug !== "string") return character?.name;
+  const parts = characterSlug.split(/[-\s]+/).filter((part) => part.length > 0);
+  if (parts.length >= 2 && parts[parts.length - 1] === "forever") parts.pop();
+  if (parts.length < 2) return character?.name;
+  return parts.map(titleCaseWord).join(" ");
+}
+
+function foreverLookupName(summary, requestedName, slug) {
+  const hasBlizzardName = typeof summary?.name === "string" && summary.name.length > 0;
+  const profile = hasBlizzardName ? summary : { ...(summary ?? {}), name: requestedName };
+  const display = foreverDisplayName(profile, slug);
+  if (typeof display === "string" && display.trim().length > 0) return display;
+  return hasBlizzardName ? summary.name : requestedName;
+}
+
 function round1(value) {
   return Math.round(value * 10) / 10;
 }
@@ -809,16 +841,20 @@ function averageItemLevel(summary, items) {
   return Math.round(levels.reduce((sum, level) => sum + level, 0) / levels.length);
 }
 
-export function buildCharacter(summary, equipment, statistics, specializations, media, name, game, region, professions = []) {
+export function buildCharacter(summary, equipment, statistics, specializations, media, name, game, region, professions = [], resolvedSlug = null) {
   const className = summary?.character_class?.name ?? "";
   const forever = game === "forever";
   const specInfo = forever ? mapForeverSpecs(specializations) : mapSpecs(specializations, summary);
   const items = mapItems(equipment, game);
   const talentLoadout = forever ? null : activeTalentLoadout(specializations);
   const realmName = summary?.realm?.name;
+  const slug = forever
+    ? (typeof resolvedSlug === "string" && resolvedSlug.length > 0 ? resolvedSlug : foreverSlug(String(name ?? "")))
+    : null;
 
   return {
-    name: summary?.name ?? name,
+    name: forever ? foreverLookupName(summary, name, slug) : (summary?.name ?? name),
+    ...(forever ? { characterSlug: slug } : {}),
     level: finiteNumber(summary?.level) == null ? null : Math.round(summary.level),
     race: summary?.race?.name ?? "",
     class: className,
@@ -852,7 +888,18 @@ async function loadProfile(region, path, token, namespace, name, game) {
   const professions = game === "forever"
     ? await loadForeverProfessions(region, path, token, namespace, summary)
     : [];
-  const character = buildCharacter(summary, equipment, statistics, specializations, media, name, game, region, professions);
+  const character = buildCharacter(
+    summary,
+    equipment,
+    statistics,
+    specializations,
+    media,
+    name,
+    game,
+    region,
+    professions,
+    game === "forever" ? path : null,
+  );
   await addItemIcons(character.items, region, game, token);
   return character;
 }

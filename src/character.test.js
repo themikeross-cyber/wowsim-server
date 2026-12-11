@@ -21,6 +21,39 @@ test("foreverSlug keeps a hyphenated name and only suffixes a single word", () =
   assert.equal(foreverSlug("Xaryu Forever"), "xaryu-forever");
 });
 
+test("a forever lookup keeps a two-word slug as the display name", () => {
+  const digi = buildCharacter(
+    { name: "Digi", level: 60, character_class: { name: "Paladin" } },
+    { equipped_items: [] },
+    {},
+    {},
+    {},
+    "digi-kaz",
+    "forever",
+    "us",
+    [],
+    "digi-kaz",
+  );
+  assert.equal(digi.name, "Digi Kaz");
+  assert.equal(digi.characterSlug, "digi-kaz");
+  assert.equal(foreverSlug(digi.name), "digi-kaz");
+
+  const xaryu = buildCharacter(
+    { name: "Xaryu", level: 60, character_class: { name: "Mage" } },
+    { equipped_items: [] },
+    {},
+    {},
+    {},
+    "Xaryu",
+    "forever",
+    "us",
+    [],
+    "xaryu-forever",
+  );
+  assert.equal(xaryu.name, "Xaryu");
+  assert.equal(xaryu.characterSlug, "xaryu-forever");
+});
+
 function rangedBow() {
   return {
     slot: { type: "RANGED" },

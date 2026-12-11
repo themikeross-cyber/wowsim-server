@@ -2,6 +2,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { and, desc, eq } from "drizzle-orm";
 import { encryptField } from "./authCrypto.js";
 import { createSession, decryptToken, encryptToken, pruneAuthRowsThrottled, readSessionUser } from "./auth.js";
+import { foreverDisplayName } from "./character.js";
 import { oauthAccounts, users } from "./db/schema.js";
 
 const STATE_COOKIE = "wowsim_bnet_state";
@@ -222,30 +223,6 @@ function characterSlugFromHref(href) {
   } catch {
     return last;
   }
-}
-
-function titleCaseWord(word) {
-  if (typeof word !== "string" || word.length === 0) return "";
-  return word.charAt(0).toLocaleUpperCase("en-US") + word.slice(1).toLocaleLowerCase("en-US");
-}
-
-function isSingleWord(value) {
-  return value.length > 0 && !/\s/.test(value) && !value.includes("-");
-}
-
-function foreverDisplayName(character, characterSlug) {
-  const rawName = typeof character?.name === "string" ? character.name.trim() : "";
-  const surname = typeof character?.surname === "string" ? character.surname.trim() : "";
-  if (surname) {
-    const first = rawName.split(/\s+/)[0] || "";
-    const last = surname.split(/\s+/).filter(Boolean).map(titleCaseWord).join(" ");
-    return [titleCaseWord(first), last].filter(Boolean).join(" ");
-  }
-  if (!isSingleWord(rawName) || typeof characterSlug !== "string") return character?.name;
-  const parts = characterSlug.split(/[-\s]+/).filter((part) => part.length > 0);
-  if (parts.length >= 2 && parts[parts.length - 1] === "forever") parts.pop();
-  if (parts.length < 2) return character?.name;
-  return parts.map(titleCaseWord).join(" ");
 }
 
 export function mapUserCharacters(payload, region, game) {
