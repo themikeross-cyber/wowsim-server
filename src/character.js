@@ -1,6 +1,7 @@
 const regions = new Set(["us", "eu"]);
 const games = new Set(["forever", "midnight"]);
 const profileText = /^[\p{L} '\-]+$/u;
+const realmText = /^[\p{L}\p{N} '\-]+$/u;
 const tokenUrl = "https://oauth.battle.net/token";
 
 const slotNames = {
@@ -61,12 +62,16 @@ function isProfileText(value) {
   return value.length > 0 && value.length < 50 && profileText.test(value);
 }
 
+function isRealmText(value) {
+  return value.length > 0 && value.length < 50 && realmText.test(value);
+}
+
 export function validateCharacterQuery({ region, realm, name, game }) {
   if (!isRegion(region)) return "Invalid region";
   if (!games.has(game)) return "Invalid game";
   if (game === "midnight") {
     if (!realm) return "Missing realm";
-    if (!isProfileText(realm)) return "Invalid realm";
+    if (!isRealmText(realm)) return "Invalid realm";
   }
   if (!name) return "Missing name";
   if (!isProfileText(name)) return "Invalid name";
@@ -81,8 +86,9 @@ function characterSlug(name) {
   return name.toLowerCase().replaceAll("'", "").replaceAll(" ", "");
 }
 
-function foreverSlug(name) {
-  return name.toLowerCase().trim().replace(/\s+/g, "-");
+export function foreverSlug(name) {
+  const slug = name.trim().toLowerCase().replaceAll(" ", "-").replace(/-forever$/, "");
+  return `${slug}-forever`;
 }
 
 function round1(value) {
