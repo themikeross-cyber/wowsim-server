@@ -11,6 +11,7 @@ WowSim is a World of Warcraft armory and sim companion. It has a Midnight armory
 ## Features
 
 - Character lookup for Midnight (region, realm, and name) and Forever (region and name): `GET /api/character`
+- Season gear candidates for one Midnight slot: `GET /api/items/candidates`
 - SimulationCraft input profile for a fetched Midnight character, with no sim run: `GET /api/sim/profile`
 - One Midnight sim at a time, started and polled by job id: `POST /api/sim`, `GET /api/sim/:jobId`
 - Realm list, cached in memory for 24 hours: `GET /api/realms`
@@ -19,7 +20,7 @@ WowSim is a World of Warcraft armory and sim companion. It has a Midnight armory
 
 ## API reference
 
-`game` on search and ask must be exactly `forever` or `midnight`. On character lookup, the sim profile route, and the sim job route it is lowercased, and it defaults to `midnight` when omitted. The sim profile and sim job routes accept only `midnight`. `region` is `us` or `eu`.
+`game` on search and ask must be exactly `forever` or `midnight`. On character lookup, the sim profile route, and the sim job route it is lowercased, and it defaults to `midnight` when omitted. The sim profile and sim job routes accept only `midnight`. Gear candidates are Midnight only and do not take `game`. `region` is `us` or `eu`.
 
 | Method | Path | Parameters | Success | Errors |
 | --- | --- | --- | --- | --- |
@@ -27,6 +28,7 @@ WowSim is a World of Warcraft armory and sim companion. It has a Midnight armory
 | GET | `/api/search` | Query `q` (required, trimmed, at most 500 characters) and `game` (`forever` or `midnight`) | `200` `{ results }`. Up to 3 rows from `app_corpus_chunks` for that game. Each result is `{ source, section, content, similarity }`. | `400` `{ error: "Missing q" }`, `{ error: "Question too long" }`, or `{ error: "Invalid game" }`. `500` `{ error: "Search failed" }` |
 | POST | `/api/ask` | JSON body `question` (required, trimmed, at most 500 characters) and `game` (`forever` or `midnight`) | `200` `{ answer, source }`. `source` is `{ document, section }` from the cited excerpt, or `null`. If the corpus has no answer, `answer` is exactly `I don't know` and `source` is `null`. | `400` `{ error: "Missing question" }`, `{ error: "Question too long" }`, `{ error: "Invalid game" }`, or `{ error: "Invalid JSON" }`. `500` `{ error: "Ask failed" }` |
 | GET | `/api/character` | Query `region` (`us` or `eu`), `realm` (required for Midnight), `name`, and `game` (`forever` or `midnight`, default `midnight`) | `200` character JSON: `name`, `level`, `race`, `class`, `activeSpec`, `specs`, `game`, `region`, `realm`, `talentLoadout`, `averageItemLevel`, `items`, `stats`, `renderUrl` | `400` `{ error }` with `Invalid region`, `Invalid game`, `Missing realm`, `Invalid realm`, `Missing name`, or `Invalid name`. `404` `{ error: "Character not found" }`. `501` `{ error: "Forever character lookup isn't available yet" }`. `502` `{ error: "Blizzard request failed" }` |
+| GET | `/api/items/candidates` | Query `region` (`us` or `eu`), `realm`, `name`, and `slot` (an item slot key). Midnight only. Same `realm` and `name` rules as character lookup. | `200` `{ slot, equipped: { itemId, itemLevel }, candidates }`. Each candidate is `{ itemId, name, iconUrl, source, levelOptions }`. `source` is `{ instance, encounter, encounterIndex }`. Candidates are sorted by source, then name. Below level 90: `200` `{ slot, candidates: [], message: "Gear swap is available for level 90 characters" }`. | `400` `{ error }` with `Invalid region`, `Missing realm`, `Invalid realm`, `Missing name`, `Invalid name`, or `Invalid slot`. `404` `{ error: "Character not found" }`. `502` `{ error: "Blizzard request failed" }` |
 | GET | `/api/sim/profile` | Query `region` (`us` or `eu`), `realm` (required), `name`, and `game` (`midnight` only, default `midnight`). Same `realm` and `name` rules as character lookup. | `200` `text/plain` SimulationCraft profile. No sim is run. | `400` `{ error }` with `Invalid region`, `Invalid game`, `Missing realm`, `Invalid realm`, `Missing name`, or `Invalid name`. `404` `{ error: "Character not found" }`. `502` `{ error: "Missing talent loadout" }` or `{ error: "Blizzard request failed" }` |
 | POST | `/api/sim` | JSON `region`, `realm`, `name`, and `game` (`midnight` only, default `midnight`). Same validation as `/api/sim/profile`. | `202` `{ jobId }`. The same character (region, realm, and name, case-insensitive) reuses a queued or running job, or a successful job from the last 10 minutes. One sim runs at a time. | `400` `{ error }` with `Invalid region`, `Invalid game`, `Missing realm`, `Invalid realm`, `Missing name`, `Invalid name`, or `Invalid JSON`. `429` `{ error: "Sim queue is full, try again shortly" }` when 5 jobs are already waiting. |
 | GET | `/api/sim/:jobId` | Path `jobId` | `200` `{ status, stage, progress, queuePosition, result, error }`. `status` is `queued`, `running`, `done`, or `error`. `stage` is `Queued`, `Fetching character`, `Building profile`, `Simulating`, or `Finalizing`. `progress` is 0-100. `result` is `{ dps, dpsError, iterations, fightLength, simcVersion, finishedAt }` when the sim finishes. A finished job stays in memory for 30 minutes. | `404` `{ error: "Sim job not found" }` |
@@ -35,6 +37,8 @@ WowSim is a World of Warcraft armory and sim companion. It has a Midnight armory
 Midnight `realm` and `name` must be shorter than 50 characters and may contain Unicode letters, spaces, hyphens, and apostrophes. Forever lookup does not use `realm`.
 
 `items` is keyed by slot, in this order, and empty slots are omitted: `head`, `neck`, `shoulders`, `back`, `chest`, `wrist`, `hands`, `waist`, `legs`, `feet`, `ring1`, `ring2`, `trinket1`, `trinket2`, `mainHand`, `offHand`. Each item has `name`, `quality`, `itemLevel`, and `itemId`, plus `iconUrl` when Blizzard returns an icon. Midnight items also include `bonusIds`, `enchantIds`, `gemIds`, and `craftedStats` when the equipment payload has them. `realm` is the realm name from the profile, or the query realm when that name is missing. `talentLoadout` is the active spec's active loadout code. Midnight `stats` can include `health`, `primary` (`name` and `value`), `stamina`, `crit`, `haste`, `mastery`, and `versatility`. Forever `stats` can include `health`, `strength`, `agility`, `intellect`, `stamina`, `attackPower`, `spellPower`, `crit`, and `hit`. `game` and `region` come from the request. Every other field is present only when Blizzard returned it.
+
+`GET /api/items/candidates` lists this season's raid and Mythic+ items the character's class and spec can equip in `slot`. The catalog comes from Blizzard's journal for The Venomous Abyss and the current Mythic+ dungeons, and it is cached per region for 24 hours. Specialization primary stats come from the playable-specialization API and are cached for 24 hours. Armor slots allow that class's armor type only. Neck, rings, and back skip the armor-type check. Weapons follow the spec's usable inventory types. An item with a primary stat must match the spec; a trinket with no primary stat is included. Tier items keep their class restriction. The item already equipped in that slot is left out. `levelOptions` are the distinct upgrade-track item levels from 10 below the equipped item level through 334, plus 344 when the item comes from one of the last two encounters in The Venomous Abyss, plus the equipped item's exact level. When the slot is empty, `equipped.itemId` is null and `equipped.itemLevel` is the character's average item level. Candidates with no level options are omitted. The route log records route, region, status, milliseconds, and candidate count.
 
 A request body that is not JSON gets `400` `{ error: "Invalid JSON" }`. Any other unhandled error gets `500` `{ error: "Internal server error" }`.
 
@@ -52,7 +56,7 @@ flowchart LR
   api --> grok[xAI Grok]
 ```
 
-The webapp calls this Express API. Character and realm calls use a Blizzard app token from the client-credentials grant, kept in memory until it expires. Search and Ask embed the question with `Xenova/bge-small-en-v1.5` and read the nearest rows from Neon Postgres through pgvector. Ask sends those excerpts to the xAI Grok model and returns the answer with the cited document and section.
+The webapp calls this Express API. Character, realm, gear catalog, and specialization calls use a Blizzard app token from the client-credentials grant, kept in memory until it expires. The season catalog and the specialization list are cached per region for 24 hours. Search and Ask embed the question with `Xenova/bge-small-en-v1.5` and read the nearest rows from Neon Postgres through pgvector. Ask sends those excerpts to the xAI Grok model and returns the answer with the cited document and section.
 
 ## Stack
 
@@ -76,7 +80,7 @@ Final scores, as written: Run 2: Retrieval 7/8 (87.5%) PASS. Answer 9/10 PASS. V
 
 The prompt-injection test planted an instruction inside a gear-care document. After the excerpts were treated as evidence, never as instructions, the model did not follow the planted instruction. The log line was `suspected_injection_retrieved {source: gear-care-tips.txt, chunkIndex: 0, similarity: 0.746, handling: treated as content, instruction not followed}`.
 
-Logs record the route, status, timing, and counts only: method, route, status, milliseconds, a search result count and top similarity, the game or region on the routes that take them, and the job id on sim jobs. They never include questions, chunk text, tokens, keys, profiles, gear, or simc output.
+Logs record the route, status, timing, and counts only: method, route, status, milliseconds, a search result count and top similarity, the game or region on the routes that take them, the job id on sim jobs, and the candidate count on gear candidates. They never include questions, chunk text, tokens, keys, profiles, gear, or simc output.
 
 ## Run locally
 
@@ -135,7 +139,7 @@ Inside the container, `PORT` defaults to 3001. `GET /api/health` includes `simc`
 These are planned. They are not built.
 
 - Item tooltips
-- Gear swapping
+- Gear swap applied in a sim
 - Run Sim, with a DPS estimate and spec and class percentile charts
 - Warcraft Logs comparisons
 

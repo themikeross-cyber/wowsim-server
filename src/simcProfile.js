@@ -22,6 +22,7 @@ const roles = {
   Unholy: "attack",
   Havoc: "attack",
   Vengeance: "tank",
+  Devourer: "spell",
   Balance: "spell",
   Feral: "attack",
   Guardian: "tank",
@@ -79,10 +80,14 @@ function simcToken(value) {
   return token;
 }
 
-function roleFor(className, specName) {
+export function simcRoleFor(className, specName) {
   if (specName === "Frost" && className === "Mage") return "spell";
   if (specName === "Frost" && className === "Death Knight") return "attack";
-  return roles[specName] ?? "attack";
+  return roles[specName] ?? null;
+}
+
+function roleFor(className, specName) {
+  return simcRoleFor(className, specName) ?? "attack";
 }
 
 function itemLine(slot, item) {

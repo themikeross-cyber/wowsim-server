@@ -163,6 +163,64 @@ function clearToken() {
   tokenExpiresAt = 0;
 }
 
+async function requestGameData(region, path, namespace, token, notFound) {
+  const resource = path.startsWith("/") ? path : `/${path}`;
+  const url = new URL(`https://${region}.api.blizzard.com${resource}`);
+  url.searchParams.set("namespace", namespace);
+  url.searchParams.set("locale", "en_US");
+
+  let response;
+  try {
+    response = await fetch(url, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Battlenet-Namespace": namespace,
+      },
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch {
+    throw new BlizzardFailure();
+  }
+
+  if (response.status === 404) {
+    await response.arrayBuffer().catch(() => {});
+    if (notFound === "empty") return null;
+    throw new BlizzardFailure();
+  }
+
+  if (response.status === 401) {
+    await response.arrayBuffer().catch(() => {});
+    const error = new BlizzardFailure();
+    error.unauthorized = true;
+    throw error;
+  }
+
+  if (!response.ok) {
+    await response.arrayBuffer().catch(() => {});
+    throw new BlizzardFailure();
+  }
+
+  return readJson(response);
+}
+
+export async function fetchGameData(region, path, namespace, { notFound = "failure" } = {}) {
+  try {
+    return await requestGameData(region, path, namespace, await getAppToken(), notFound);
+  } catch (error) {
+    if (error?.unauthorized) {
+      clearToken();
+      try {
+        return await requestGameData(region, path, namespace, await getAppToken(), notFound);
+      } catch (retryError) {
+        if (retryError instanceof BlizzardFailure) throw retryError;
+        throw new BlizzardFailure();
+      }
+    }
+    if (error instanceof BlizzardFailure) throw error;
+    throw new BlizzardFailure();
+  }
+}
+
 async function profileGet(region, path, token, { notFound = "character", namespace = `profile-${region}` } = {}) {
   const url = new URL(`https://${region}.api.blizzard.com/profile/wow/character/${path}`);
   url.searchParams.set("namespace", namespace);
@@ -290,6 +348,11 @@ async function itemIconUrl(region, namespace, id, token) {
 
   if (url) storeIconCache(namespace, id, url);
   return url;
+}
+
+export async function fetchItemIconUrl(region, itemId) {
+  const namespace = staticNamespace(region, "midnight");
+  return itemIconUrl(region, namespace, itemId, await getAppToken());
 }
 
 async function addItemIcons(items, region, game, token) {

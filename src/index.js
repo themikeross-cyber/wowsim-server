@@ -4,6 +4,9 @@ import express from "express";
 import pg from "pg";
 import { answerQuestion, isGame } from "./ask.js";
 import { BlizzardFailure, CharacterNotFound, ForeverUnavailable, fetchCharacter, fetchRealms, isRegion, validateCharacterQuery } from "./character.js";
+import { fetchGearCatalog } from "./gearCatalog.js";
+import { isItemSlot, selectGearCandidates } from "./gearCandidates.js";
+import { fetchSpecializations, findSpecialization } from "./specs.js";
 import { log } from "./logger.js";
 import { searchAppCorpus } from "./search.js";
 import { getSimcVersion } from "./simc.js";
@@ -183,6 +186,61 @@ app.get("/api/character", async (req, res) => {
       finish(501, { error: "Forever character lookup isn't available yet" });
       return;
     }
+    if (error instanceof CharacterNotFound) {
+      finish(404, { error: "Character not found" });
+      return;
+    }
+    if (error instanceof BlizzardFailure) {
+      finish(502, { error: "Blizzard request failed" });
+      return;
+    }
+    finish(502, { error: "Blizzard request failed" });
+  }
+});
+
+app.get("/api/items/candidates", async (req, res) => {
+  const started = Date.now();
+  const region = typeof req.query.region === "string" ? req.query.region.trim().toLowerCase() : "";
+  const realm = typeof req.query.realm === "string" ? req.query.realm.trim() : "";
+  const name = typeof req.query.name === "string" ? req.query.name.trim() : "";
+  const slot = typeof req.query.slot === "string" ? req.query.slot.trim() : "";
+
+  function finish(status, payload) {
+    const candidateCount = Array.isArray(payload?.candidates) ? payload.candidates.length : 0;
+    log.info("items_candidates_request", {
+      route: "/api/items/candidates",
+      region: isRegion(region) ? region : null,
+      status,
+      ms: Math.round(Date.now() - started),
+      candidateCount,
+    });
+    res.status(status).json(payload);
+  }
+
+  const invalid = validateCharacterQuery({ region, realm, name, game: "midnight" });
+  if (invalid) {
+    finish(400, { error: invalid });
+    return;
+  }
+  if (!isItemSlot(slot)) {
+    finish(400, { error: "Invalid slot" });
+    return;
+  }
+
+  try {
+    const character = await fetchCharacter({ region, realm, name, game: "midnight" });
+    if (typeof character.level !== "number" || character.level < 90) {
+      finish(200, selectGearCandidates({ character, slot }));
+      return;
+    }
+    const [catalog, specializations] = await Promise.all([
+      fetchGearCatalog(region),
+      fetchSpecializations(region),
+    ]);
+    const spec = findSpecialization(specializations, character.class, character.activeSpec);
+    if (!spec) throw new BlizzardFailure();
+    finish(200, selectGearCandidates({ character, catalog, slot, spec }));
+  } catch (error) {
     if (error instanceof CharacterNotFound) {
       finish(404, { error: "Character not found" });
       return;

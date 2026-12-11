@@ -82,6 +82,17 @@ test("throws when the active spec has no talent loadout", () => {
   );
 });
 
+test("Devourer is a ranged caster", () => {
+  const text = buildSimcProfile(retPaladin({
+    class: "Demon Hunter",
+    activeSpec: "Devourer",
+    race: "Night Elf",
+  }));
+  assert.match(text, /^demon_hunter="Liadra"$/m);
+  assert.match(text, /^role=spell$/m);
+  assert.match(text, /^spec=devourer$/m);
+});
+
 test("rejects Forever characters", () => {
   assert.throws(
     () => buildSimcProfile(retPaladin({ game: "forever", talentLoadout: null })),
