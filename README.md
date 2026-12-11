@@ -111,7 +111,7 @@ The server listens on `PORT`, or 3000 when `PORT` is unset.
 
 ## Running with Docker
 
-The image is Alpine, the same libc as `simulationcraftorg/simc`, and puts the `simc` binary on `PATH`. Build it and run it with:
+The image is Debian bookworm. `onnxruntime-node` needs glibc, so the `simc` CLI is built from the `simulationcraft/simc` midnight branch and put on `PATH`. The image build also runs `npm run prefetch:model`. Build it and run it with:
 
 ```bash
 docker build -t wowsim-server .
