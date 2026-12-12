@@ -169,6 +169,70 @@ test("Current Season is used when its journal lists raids", async () => {
   assert.equal(calls.some((call) => call[0] === "/data/wow/journal-expansion/40"), false);
 });
 
+test("catalog items keep quality, stats, armor, and spell descriptions", async () => {
+  const items = await loadGearCatalog("us", {
+    fetchData: async (path) => {
+      if (path === "/data/wow/journal-expansion/index") {
+        return { tiers: [{ id: 1, name: "Midnight", raids: [{ id: 8, name: "Raid" }] }] };
+      }
+      if (path === "/data/wow/journal-instance/8") {
+        return { name: "Raid", encounters: [{ id: 80 }] };
+      }
+      if (path === "/data/wow/journal-encounter/80") {
+        return { name: "Boss", items: [{ item: { id: 500 } }, { item: { id: 501 } }] };
+      }
+      if (path === "/data/wow/item/500") {
+        return {
+          id: 500,
+          name: "Tooltip Helm",
+          is_equippable: true,
+          inventory_type: { type: "HEAD" },
+          item_class: { name: "Armor" },
+          item_subclass: { name: "Cloth" },
+          quality: { type: "EPIC" },
+          preview_item: {
+            armor: { value: 42 },
+            stats: [
+              { type: { name: "Intellect" }, value: 15 },
+              { type: { name: "Stamina" }, value: 0 },
+              { type: { name: "" }, value: 3 },
+            ],
+            spells: [
+              { description: "Equip: Gain a spark." },
+              { description: "  " },
+              { description: "Use: Explode." },
+            ],
+          },
+        };
+      }
+      if (path === "/data/wow/item/501") {
+        return {
+          id: 501,
+          name: "Haste Band",
+          is_equippable: true,
+          inventory_type: { type: "FINGER" },
+          item_subclass: { name: "Miscellaneous" },
+          preview_item: { quality: { type: "RARE" } },
+          stats: [{ type: { name: "Haste" }, value: 8 }],
+        };
+      }
+      throw new Error(path);
+    },
+    fetchIcon: async () => null,
+  });
+  const helm = items.find((item) => item.id === 500);
+  const band = items.find((item) => item.id === 501);
+  assert.equal(helm.quality, "epic");
+  assert.deepEqual(helm.stats, [{ name: "Intellect", value: 15 }]);
+  assert.equal(helm.armor, 42);
+  assert.deepEqual(helm.spells, ["Equip: Gain a spark.", "Use: Explode."]);
+  assert.equal(helm.itemSubclass, "Cloth");
+  assert.equal(band.quality, "rare");
+  assert.deepEqual(band.stats, [{ name: "Haste", value: 8 }]);
+  assert.equal(band.armor, null);
+  assert.deepEqual(band.spells, []);
+});
+
 test("a catalog with no usable items throws BlizzardFailure", async () => {
   const warnings = [];
   const original = log.warn;

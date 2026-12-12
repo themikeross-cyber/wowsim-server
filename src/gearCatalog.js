@@ -226,6 +226,42 @@ function inventoryTypeOf(payload) {
   return text(payload?.inventory_type?.type) || text(payload?.preview_item?.inventory_type?.type);
 }
 
+function qualityOf(payload) {
+  const type = text(payload?.quality?.type) || text(payload?.preview_item?.quality?.type);
+  return type ? type.toLowerCase() : "";
+}
+
+function tooltipStats(payload) {
+  const preview = payload?.preview_item?.stats;
+  const stats = Array.isArray(preview) && preview.length > 0
+    ? preview
+    : (Array.isArray(payload?.stats) ? payload.stats : []);
+  const found = [];
+  for (const stat of stats) {
+    const name = text(stat?.type?.name);
+    const value = finiteNumber(stat?.value);
+    if (!name || value == null || value === 0) continue;
+    found.push({ name, value });
+  }
+  return found;
+}
+
+function armorOf(payload) {
+  const value = finiteNumber(payload?.preview_item?.armor?.value);
+  return value == null ? null : value;
+}
+
+function spellsOf(payload) {
+  const spells = payload?.preview_item?.spells;
+  if (!Array.isArray(spells)) return [];
+  const descriptions = [];
+  for (const spell of spells) {
+    const description = text(spell?.description);
+    if (description) descriptions.push(description);
+  }
+  return descriptions;
+}
+
 function toCatalogItem(payload, ref, iconUrl) {
   if (!payload || payload.is_equippable === false) return null;
   const id = finiteNumber(payload.id);
@@ -239,6 +275,10 @@ function toCatalogItem(payload, ref, iconUrl) {
     inventoryType,
     itemClass: text(payload.item_class?.name) || text(payload.preview_item?.item_class?.name),
     itemSubclass: text(payload.item_subclass?.name) || text(payload.preview_item?.item_subclass?.name),
+    quality: qualityOf(payload),
+    stats: tooltipStats(payload),
+    armor: armorOf(payload),
+    spells: spellsOf(payload),
     primaryStats: primaryStatsOf(payload),
     playableClasses: playableClassesOf(payload),
     source: {

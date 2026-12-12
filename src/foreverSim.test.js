@@ -116,6 +116,16 @@ test("a gear swap replaces one Forever slot and fills an empty slot", () => {
   assert.deepEqual(filledItems[15], { id: 77 });
   assert.deepEqual(filledItems[14], { id: 18837, enchant: 123 });
   assert.deepEqual(filledItems[16], {});
+
+  const many = buildForeverRequest(character, [
+    { slot: "offHand", itemId: 77 },
+    { slot: "mainHand", itemId: 999 },
+  ]);
+  const manyItems = many.request.raid.parties[0].players[0].equipment.items;
+  assert.deepEqual(manyItems[14], { id: 999 });
+  assert.deepEqual(manyItems[15], { id: 77 });
+  assert.deepEqual(manyItems[0], { id: 5, enchant: 9 });
+  assert.equal(many.request.raid.parties[0].players[0].talentsString, "--05");
 });
 
 test("progress lines and the wowsims result parse into dps, error, breakdown, and seconds oom", () => {

@@ -163,6 +163,11 @@ export function selectGearCandidates({ character, slot, catalog = [], spec = nul
       },
       levelOptions: options,
       recommended: isRecommended(item, spec?.primaryStat),
+      quality: typeof item.quality === "string" ? item.quality : "",
+      stats: Array.isArray(item.stats) ? item.stats : [],
+      armor: typeof item.armor === "number" && Number.isFinite(item.armor) ? item.armor : null,
+      spells: Array.isArray(item.spells) ? item.spells : [],
+      itemSubclass: item.itemSubclass ?? "",
     });
   }
 

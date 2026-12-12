@@ -231,22 +231,27 @@ function equipmentItem(item) {
   return equipped;
 }
 
-export function mapEquipment(items, swap = null) {
+function swapEntries(swaps) {
+  if (swaps == null) return [];
+  const list = Array.isArray(swaps) ? swaps : [swaps];
+  return list.filter((swap) => swap && swap.slot);
+}
+
+export function mapEquipment(items, swaps = null) {
+  const replacements = new Map(swapEntries(swaps).map((swap) => [swap.slot, swap]));
   return equipmentSlots.map((slot) => {
-    if (swap?.slot === slot) return { id: swap.itemId };
+    const swap = replacements.get(slot);
+    if (swap) return { id: swap.itemId };
     return equipmentItem(items?.[slot]);
   });
 }
 
-function characterWithSwap(character, swap) {
-  if (!swap) return character;
-  return {
-    ...character,
-    items: {
-      ...character?.items,
-      [swap.slot]: { itemId: swap.itemId },
-    },
-  };
+function characterWithSwaps(character, swaps) {
+  const list = swapEntries(swaps);
+  if (list.length === 0) return character;
+  const items = { ...character?.items };
+  for (const swap of list) items[swap.slot] = { itemId: swap.itemId };
+  return { ...character, items };
 }
 
 function professionFields(character) {
@@ -268,8 +273,8 @@ function professionFields(character) {
   return fields;
 }
 
-export function buildForeverRequest(character, swap = null) {
-  const equipped = characterWithSwap(character, swap);
+export function buildForeverRequest(character, swaps = null) {
+  const equipped = characterWithSwaps(character, swaps);
   const spec = selectForeverSpec(equipped);
   if (!spec) {
     const error = new Error("Sim failed");
@@ -284,7 +289,7 @@ export function buildForeverRequest(character, swap = null) {
     name: character?.name || "Player",
     race: races[raceName] ?? "RaceHuman",
     class: classes[character?.class] ?? "ClassUnknown",
-    equipment: { items: mapEquipment(character?.items, swap) },
+    equipment: { items: mapEquipment(character?.items, swaps) },
     buffs: individualBuffs,
     talentsString: buildTalentsString(character),
     rotation: rotationFor(rotationId),

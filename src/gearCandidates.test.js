@@ -202,6 +202,11 @@ test("filters catalog items by slot, armor, weapon, primary stat, and class", ()
     source: { instance: "Dungeon A", encounter: "Boss", encounterIndex: 0 },
     levelOptions: optionsFrom300,
     recommended: true,
+    quality: "",
+    stats: [],
+    armor: null,
+    spells: [],
+    itemSubclass: "Cloth",
   });
   assert.equal(mageChest.game, "midnight");
   assert.deepEqual(mageChest.candidates.map((candidate) => candidate.itemId), [10, 12, 30]);
@@ -215,6 +220,40 @@ test("filters catalog items by slot, armor, weapon, primary stat, and class", ()
   assert.deepEqual(ids("Warrior", "Arms", "Strength", "trinket1"), [15, 16]);
   assert.deepEqual(ids("Warrior", "Arms", "Strength", "back"), [17]);
   assert.equal(ids("Mage", "Frost", "Intellect", "chest").includes(11), false);
+});
+
+test("midnight candidates include tooltip quality, stats, armor, and spells", () => {
+  const result = selectGearCandidates({
+    character: {
+      level: 90,
+      class: "Mage",
+      activeSpec: "Frost",
+      averageItemLevel: 300,
+      items: {},
+    },
+    slot: "trinket1",
+    spec: { className: "Mage", name: "Frost", primaryStat: "Intellect" },
+    catalog: [
+      piece({
+        id: 70,
+        name: "Ember Trinket",
+        inventoryType: "TRINKET",
+        itemSubclass: "Miscellaneous",
+        primaryStats: ["Intellect"],
+        quality: "epic",
+        stats: [{ name: "Intellect", value: 12 }],
+        armor: 4,
+        spells: ["Equip: Your spells have a chance to explode."],
+        source: { instance: "Raid", encounter: "Boss", encounterIndex: 7 },
+      }),
+    ],
+  });
+  const candidate = result.candidates[0];
+  assert.equal(candidate.quality, "epic");
+  assert.deepEqual(candidate.stats, [{ name: "Intellect", value: 12 }]);
+  assert.equal(candidate.armor, 4);
+  assert.deepEqual(candidate.spells, ["Equip: Your spells have a chance to explode."]);
+  assert.equal(candidate.itemSubclass, "Miscellaneous");
 });
 
 test("weapon rules distinguish two-hand, shield, and Devourer", () => {

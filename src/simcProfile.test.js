@@ -107,6 +107,15 @@ test("a gear swap replaces an equipped slot and fills an empty slot", () => {
 
   const withoutLevel = buildSimcProfile(retPaladin(), { slot: "offHand", itemId: 42 });
   assert.match(withoutLevel, /^off_hand=,id=42$/m);
+
+  const many = buildSimcProfile(retPaladin(), [
+    { slot: "hands", itemId: 8, itemLevel: 10 },
+    { slot: "head", itemId: 999, itemLevel: 300 },
+  ]);
+  assert.match(many, /^head=,id=999,ilevel=300$/m);
+  assert.match(many, /^hands=,id=8,ilevel=10$/m);
+  assert.match(many, /^neck=,id=250247,gem_id=213743\/213455$/m);
+  assert.equal(many.includes("bonus_id=6652/10390/10255"), false);
 });
 
 test("rejects Forever characters", () => {

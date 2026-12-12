@@ -651,7 +651,7 @@ app.post("/api/sim", async (req, res) => {
       name: parsed.name,
       game: parsed.game,
       userId,
-      swap: parsed.swap,
+      swaps: parsed.swaps,
     });
     finish(202, { jobId }, jobId);
   } catch (error) {

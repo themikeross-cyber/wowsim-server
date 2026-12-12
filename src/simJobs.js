@@ -71,13 +71,22 @@ function safeJobError(error) {
   return "Sim failed";
 }
 
-export function simSwapKey(swap) {
-  if (!swap) return "baseline";
-  return `${swap.slot}:${swap.itemId}:${swap.itemLevel ?? ""}`;
+function swapList(swaps) {
+  if (swaps == null) return [];
+  return Array.isArray(swaps) ? swaps.filter((swap) => swap) : [swaps];
 }
 
-function characterKey(region, realm, name, game, swap) {
-  return `${game}\n${region}\n${realm}\n${name}`.toLowerCase() + `\n${simSwapKey(swap)}`;
+export function simSwapKey(swaps) {
+  const list = swapList(swaps);
+  if (list.length === 0) return "baseline";
+  return [...list]
+    .sort((left, right) => String(left.slot).localeCompare(String(right.slot), "en"))
+    .map((swap) => `${swap.slot}:${swap.itemId}:${swap.itemLevel ?? ""}`)
+    .join(",");
+}
+
+function characterKey(region, realm, name, game, swaps) {
+  return `${game}\n${region}\n${realm}\n${name}`.toLowerCase() + `\n${simSwapKey(swaps)}`;
 }
 
 export function normalizeSimSwap(swap, game) {
@@ -93,6 +102,23 @@ export function normalizeSimSwap(swap, game) {
   return { swap: { slot, itemId: swap.itemId, itemLevel: swap.itemLevel } };
 }
 
+export function normalizeSimSwaps(swaps, game) {
+  if (swaps == null) return { swaps: [] };
+  if (!Array.isArray(swaps)) return { error: "Invalid swaps" };
+  const normalized = [];
+  const seen = new Set();
+  for (const entry of swaps) {
+    const parsed = normalizeSimSwap(entry, game);
+    if (parsed.error) return { error: parsed.error };
+    if (!parsed.swap) return { error: "Invalid swap" };
+    if (seen.has(parsed.swap.slot)) return { error: "Duplicate swap slot" };
+    seen.add(parsed.swap.slot);
+    normalized.push(parsed.swap);
+  }
+  normalized.sort((left, right) => left.slot.localeCompare(right.slot, "en"));
+  return { swaps: normalized };
+}
+
 export function validateSimPost(body) {
   const source = body ?? {};
   const region = typeof source.region === "string" ? source.region.trim().toLowerCase() : "";
@@ -103,9 +129,12 @@ export function validateSimPost(body) {
   if (game !== "midnight" && game !== "forever") return { region, game, error: "Invalid game" };
   const invalid = validateCharacterQuery({ region, realm, name, game });
   if (invalid) return { region, game, error: invalid };
-  const parsed = normalizeSimSwap(source.swap, game);
+  const parsed = source.swaps !== undefined
+    ? normalizeSimSwaps(source.swaps, game)
+    : normalizeSimSwap(source.swap, game);
   if (parsed.error) return { region, game, error: parsed.error };
-  return { region, realm, name, game, swap: parsed.swap };
+  const swaps = parsed.swaps ?? (parsed.swap ? [parsed.swap] : []);
+  return { region, realm, name, game, swaps };
 }
 
 async function removeTemp(path) {
@@ -199,7 +228,7 @@ export function createSimJobs({
       queuePosition: queuePosition(job),
       result: job.result,
       error: job.error,
-      swap: job.swap ?? null,
+      swaps: job.swaps ?? [],
     };
   }
 
@@ -254,13 +283,13 @@ export function createSimJobs({
       };
       let parsed;
       if (job.game === "forever") {
-        const built = buildForever(character, job.swap);
+        const built = buildForever(character, job.swaps);
         job.stage = "Simulating";
         const report = await runForeverSimulation(built.request, reportProgress);
         job.stage = "Finalizing";
         parsed = parseForeverResult(report, built.spec);
       } else {
-        const profile = buildProfile(character, job.swap);
+        const profile = buildProfile(character, job.swaps);
         job.stage = "Simulating";
         const report = await runSimulation(profile, reportProgress);
         job.stage = "Finalizing";
@@ -270,7 +299,7 @@ export function createSimJobs({
       job.result = {
         ...parsed,
         finishedAt: new Date(now()).toISOString(),
-        swap: job.swap ?? null,
+        swaps: job.swaps ?? [],
       };
       job.status = "done";
       job.progress = 100;
@@ -307,8 +336,10 @@ export function createSimJobs({
     enqueue(input) {
       const at = now();
       purge(at);
-      const swap = input.swap ?? null;
-      const key = characterKey(input.region, input.realm, input.name, input.game, swap);
+      const swaps = Array.isArray(input.swaps)
+        ? input.swaps
+        : (input.swap ? [input.swap] : []);
+      const key = characterKey(input.region, input.realm, input.name, input.game, swaps);
       const userId = positiveUserId(input.userId);
       const existing = findReusable(key, at);
       if (existing) {
@@ -327,7 +358,7 @@ export function createSimJobs({
         realm: input.realm,
         name: input.name,
         game: input.game,
-        swap,
+        swaps,
         userIds: new Set(userId == null ? [] : [userId]),
         status: "queued",
         stage: "Queued",

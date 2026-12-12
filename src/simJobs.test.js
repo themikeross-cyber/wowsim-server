@@ -171,9 +171,14 @@ test("a finished sim is saved once for each signed-in user", async () => {
 test("baseline and swapped sims keep distinct cache keys", async () => {
   const head = { slot: "head", itemId: 10, itemLevel: 280 };
   const otherItem = { slot: "head", itemId: 11, itemLevel: 280 };
+  const hands = { slot: "hands", itemId: 3, itemLevel: 200 };
   assert.equal(simSwapKey(null), "baseline");
+  assert.equal(simSwapKey([]), "baseline");
   assert.equal(simSwapKey(head), "head:10:280");
+  assert.equal(simSwapKey([head]), "head:10:280");
   assert.equal(simSwapKey({ slot: "offHand", itemId: 4 }), "offHand:4:");
+  assert.equal(simSwapKey([hands, head]), simSwapKey([head, hands]));
+  assert.equal(simSwapKey([hands, head]), "hands:3:200,head:10:280");
   assert.notEqual(simSwapKey(null), simSwapKey(head));
   assert.notEqual(simSwapKey(head), simSwapKey({ ...head, itemLevel: 281 }));
   assert.notEqual(simSwapKey(head), simSwapKey(otherItem));
@@ -195,16 +200,20 @@ test("baseline and swapped sims keep distinct cache keys", async () => {
   assert.notEqual(swapped.jobId, baseline.jobId);
   assert.equal(sameSwap.jobId, swapped.jobId);
   assert.notEqual(different.jobId, swapped.jobId);
-  assert.equal(jobs.get(baseline.jobId).body.swap, null);
+  assert.deepEqual(jobs.get(baseline.jobId).body.swaps, []);
 
   const settled = await waitFor(() => {
     const job = jobs.get(swapped.jobId).body;
     return job.status === "done" && built.length >= 2 ? job : null;
   });
-  assert.deepEqual(built.slice(0, 2), [null, head]);
-  assert.deepEqual(settled.swap, head);
-  assert.deepEqual(settled.result.swap, head);
-  assert.equal(jobs.get(baseline.jobId).body.result.swap, null);
+  assert.deepEqual(built.slice(0, 2), [[], [head]]);
+  assert.deepEqual(settled.swaps, [head]);
+  assert.deepEqual(settled.result.swaps, [head]);
+  assert.deepEqual(jobs.get(baseline.jobId).body.result.swaps, []);
+
+  const forward = jobs.enqueue({ ...character("Ordered"), swaps: [hands, head] });
+  const reversed = jobs.enqueue({ ...character("Ordered"), swaps: [head, hands] });
+  assert.equal(reversed.jobId, forward.jobId);
 });
 
 function simBody(swap, game = "midnight") {
@@ -252,7 +261,7 @@ async function withSimServer(run) {
       res.status(400).json({ error: parsed.error });
       return;
     }
-    res.status(202).json({ swap: parsed.swap ?? null });
+    res.status(202).json({ swaps: parsed.swaps ?? [] });
   });
   const server = createServer(app);
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -277,6 +286,8 @@ test("POST /api/sim rejects a malformed swap", async () => {
       [simBody({ slot: "head", itemId: 5, itemLevel: 2.5 }), "Invalid swap item level"],
       [simBody("sword"), "Invalid swap"],
       [simBody([]), "Invalid swap"],
+      [{ ...simBody(undefined), swaps: [{ slot: "head", itemId: 1 }, { slot: "head", itemId: 2 }] }, "Duplicate swap slot"],
+      [{ ...simBody(undefined), swaps: "head" }, "Invalid swaps"],
     ];
     for (const [body, error] of rejected) {
       const response = await postSim(port, body);
@@ -289,10 +300,26 @@ test("POST /api/sim rejects a malformed swap", async () => {
     const withoutLevel = await postSim(port, simBody({ slot: "head", itemId: 5 }));
     const withLevel = await postSim(port, simBody({ slot: "head", itemId: 5, itemLevel: 1000 }));
     const ranged = await postSim(port, simBody({ slot: "ranged", itemId: 8 }, "forever"));
-    assert.deepEqual(omitted, { status: 202, json: { swap: null } });
-    assert.deepEqual(explicitNull, { status: 202, json: { swap: null } });
-    assert.deepEqual(withoutLevel, { status: 202, json: { swap: { slot: "head", itemId: 5 } } });
-    assert.deepEqual(withLevel, { status: 202, json: { swap: { slot: "head", itemId: 5, itemLevel: 1000 } } });
-    assert.deepEqual(ranged, { status: 202, json: { swap: { slot: "ranged", itemId: 8 } } });
+    const many = await postSim(port, {
+      ...simBody(undefined),
+      swaps: [
+        { slot: "hands", itemId: 3, itemLevel: 200 },
+        { slot: "head", itemId: 5 },
+      ],
+    });
+    assert.deepEqual(omitted, { status: 202, json: { swaps: [] } });
+    assert.deepEqual(explicitNull, { status: 202, json: { swaps: [] } });
+    assert.deepEqual(withoutLevel, { status: 202, json: { swaps: [{ slot: "head", itemId: 5 }] } });
+    assert.deepEqual(withLevel, { status: 202, json: { swaps: [{ slot: "head", itemId: 5, itemLevel: 1000 }] } });
+    assert.deepEqual(ranged, { status: 202, json: { swaps: [{ slot: "ranged", itemId: 8 }] } });
+    assert.deepEqual(many, {
+      status: 202,
+      json: {
+        swaps: [
+          { slot: "hands", itemId: 3, itemLevel: 200 },
+          { slot: "head", itemId: 5 },
+        ],
+      },
+    });
   });
 });
