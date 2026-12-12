@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { matchJournalInstances } from "./gearCatalog.js";
 import { selectGearCandidates } from "./gearCandidates.js";
+import {
+  canEquipForeverItem,
+  foreverGateLevel,
+  foreverLevelWindow,
+  selectForeverCandidates,
+} from "./foreverGear.js";
 import { canReachRaidBonus, fetchCurrentDungeonNames, levelOptions } from "./season.js";
 import { simcRoleFor } from "./simcProfile.js";
 import { specsMissingFromWeaponTable } from "./specs.js";
@@ -195,27 +201,35 @@ test("filters catalog items by slot, armor, weapon, primary stat, and class", ()
     iconUrl: "https://example.test/robe.jpg",
     source: { instance: "Dungeon A", encounter: "Boss", encounterIndex: 0 },
     levelOptions: optionsFrom300,
+    recommended: true,
   });
-  assert.deepEqual(mageChest.candidates.map((candidate) => candidate.itemId), [10, 12]);
-  assert.deepEqual(ids("Warrior", "Arms", "Strength", "chest"), [11]);
-  assert.deepEqual(ids("Priest", "Holy", "Intellect", "chest"), [10]);
-  assert.deepEqual(ids("Mage", "Frost", "Intellect", "neck"), [13, 24]);
-  assert.deepEqual(ids("Mage", "Frost", "Intellect", "trinket1"), [15]);
+  assert.equal(mageChest.game, "midnight");
+  assert.deepEqual(mageChest.candidates.map((candidate) => candidate.itemId), [10, 12, 30]);
+  assert.equal(mageChest.candidates.find((candidate) => candidate.itemId === 30).recommended, false);
+  assert.deepEqual(ids("Warrior", "Arms", "Strength", "chest"), [11, 31]);
+  assert.equal(choose("Warrior", "Arms", "Strength", "chest").candidates.find((candidate) => candidate.itemId === 31).recommended, false);
+  assert.deepEqual(ids("Priest", "Holy", "Intellect", "chest"), [10, 30]);
+  assert.deepEqual(ids("Mage", "Frost", "Intellect", "neck"), [13, 24, 14]);
+  assert.equal(choose("Mage", "Frost", "Intellect", "neck").candidates.find((candidate) => candidate.itemId === 14).recommended, false);
+  assert.deepEqual(ids("Mage", "Frost", "Intellect", "trinket1"), [15, 16]);
   assert.deepEqual(ids("Warrior", "Arms", "Strength", "trinket1"), [15, 16]);
   assert.deepEqual(ids("Warrior", "Arms", "Strength", "back"), [17]);
-  assert.deepEqual(ids("Mage", "Frost", "Intellect", "neck").includes(14), false);
+  assert.equal(ids("Mage", "Frost", "Intellect", "chest").includes(11), false);
 });
 
 test("weapon rules distinguish two-hand, shield, and Devourer", () => {
-  assert.deepEqual(ids("Warrior", "Arms", "Strength", "mainHand"), [18]);
+  assert.deepEqual(ids("Warrior", "Arms", "Strength", "mainHand"), [18, 23]);
+  assert.equal(choose("Warrior", "Arms", "Strength", "mainHand").candidates.find((candidate) => candidate.itemId === 23).recommended, false);
   assert.deepEqual(ids("Warrior", "Arms", "Strength", "offHand"), []);
-  assert.deepEqual(ids("Warrior", "Fury", "Strength", "mainHand"), [19, 18]);
-  assert.deepEqual(ids("Warrior", "Fury", "Strength", "offHand"), [19, 18]);
-  assert.deepEqual(ids("Warrior", "Protection", "Strength", "mainHand"), [19]);
+  assert.deepEqual(ids("Warrior", "Fury", "Strength", "mainHand"), [19, 18, 20, 21, 23]);
+  assert.equal(choose("Warrior", "Fury", "Strength", "mainHand").candidates.find((candidate) => candidate.itemId === 20).recommended, false);
+  assert.deepEqual(ids("Warrior", "Fury", "Strength", "offHand"), [19, 18, 20, 21, 23]);
+  assert.deepEqual(ids("Warrior", "Protection", "Strength", "mainHand"), [19, 20, 21]);
   assert.deepEqual(ids("Warrior", "Protection", "Strength", "offHand"), [22]);
-  assert.deepEqual(ids("Demon Hunter", "Devourer", "Intellect", "mainHand"), [20]);
-  assert.deepEqual(ids("Demon Hunter", "Devourer", "Intellect", "offHand"), [20]);
-  assert.deepEqual(ids("Mage", "Frost", "Intellect", "mainHand"), [20, 23]);
+  assert.deepEqual(ids("Demon Hunter", "Devourer", "Intellect", "mainHand"), [20, 19, 21]);
+  assert.deepEqual(ids("Demon Hunter", "Devourer", "Intellect", "offHand"), [20, 19, 21]);
+  assert.deepEqual(ids("Mage", "Frost", "Intellect", "mainHand"), [20, 23, 19, 18, 21]);
+  assert.equal(ids("Mage", "Frost", "Intellect", "offHand").includes(22), false);
 });
 
 const blizzardSpecs = [
@@ -386,6 +400,7 @@ test("below level 90 returns an empty candidate list", () => {
     catalog,
   }), {
     slot: "chest",
+    game: "midnight",
     candidates: [],
     message: "Gear swap is available for level 90 characters",
   });
@@ -477,4 +492,224 @@ test("journal instances match by normalized name", () => {
     ],
   );
   assert.equal(matchJournalInstances(["Missing Dungeon"], instances), null);
+});
+
+function foreverPiece(fields) {
+  return {
+    quality: 3,
+    reqLvl: 40,
+    ilvl: 45,
+    source: "Drop",
+    stats: {},
+    ...fields,
+  };
+}
+
+function foreverCharacter(className, specName, level, items = {}) {
+  return { class: className, activeSpec: specName, level, items };
+}
+
+test("forever level window clamps to 1..60 and falls back to ilvl", () => {
+  assert.deepEqual(foreverLevelWindow(1), { min: 1, max: 11 });
+  assert.deepEqual(foreverLevelWindow(10), { min: 5, max: 20 });
+  assert.deepEqual(foreverLevelWindow(60), { min: 55, max: 60 });
+  assert.equal(foreverGateLevel({ reqLvl: 0, ilvl: 18 }), 18);
+  assert.equal(foreverGateLevel({ reqLvl: 12, ilvl: 40 }), 12);
+
+  const catalog = [
+    foreverPiece({ id: 1, name: "Low", type: 5, armorType: 3, reqLvl: 34, stats: { strength: 5 } }),
+    foreverPiece({ id: 2, name: "In", type: 5, armorType: 3, reqLvl: 35, stats: { strength: 5 } }),
+    foreverPiece({ id: 3, name: "High", type: 5, armorType: 3, reqLvl: 51, stats: { strength: 5 } }),
+    foreverPiece({ id: 4, name: "From ilvl", type: 5, armorType: 3, reqLvl: 0, ilvl: 36, stats: { strength: 5 } }),
+  ];
+  const result = selectForeverCandidates({
+    character: foreverCharacter("Warrior", "Arms", 40),
+    slot: "chest",
+    catalog,
+  });
+  assert.deepEqual(result.candidates.map((candidate) => candidate.itemId), [2, 4]);
+});
+
+test("forever weapon skills follow trainable class proficiencies", () => {
+  const catalog = [
+    foreverPiece({ id: 1, name: "Two-Hand Axe", type: 13, weaponType: 1, handType: 4, stats: { strength: 10 } }),
+    foreverPiece({ id: 2, name: "Caster Sword", type: 13, weaponType: 9, handType: 2, ilvl: 60, stats: { intellect: 12, spellDamage: 20 } }),
+    foreverPiece({ id: 3, name: "Strength Sword", type: 13, weaponType: 9, handType: 2, ilvl: 40, stats: { strength: 8, attackPower: 16, crit: 4 } }),
+    foreverPiece({ id: 4, name: "Bow", type: 14, rangedWeaponType: 1, stats: { agility: 6 } }),
+    foreverPiece({ id: 5, name: "Shield", type: 13, weaponType: 7, handType: 3, stats: { strength: 4 } }),
+  ];
+  const mage = selectForeverCandidates({
+    character: foreverCharacter("Mage", "Frost", 40),
+    slot: "mainHand",
+    catalog,
+  });
+  assert.deepEqual(mage.candidates.map((candidate) => [candidate.itemId, candidate.recommended]), [
+    [2, true],
+    [3, false],
+  ]);
+  assert.equal(canEquipForeverItem(catalog[0], { slot: "mainHand", className: "Mage", level: 40 }), false);
+
+  const rogueMain = selectForeverCandidates({
+    character: foreverCharacter("Rogue", "Combat", 40),
+    slot: "mainHand",
+    catalog,
+  });
+  assert.deepEqual(rogueMain.candidates.map((candidate) => candidate.itemId), [3, 2]);
+  const rogueRanged = selectForeverCandidates({
+    character: foreverCharacter("Rogue", "Combat", 40),
+    slot: "ranged",
+    catalog,
+  });
+  assert.deepEqual(rogueRanged.candidates.map((candidate) => candidate.itemId), [4]);
+
+  const warrior = selectForeverCandidates({
+    character: foreverCharacter("Warrior", "Arms", 40),
+    slot: "mainHand",
+    catalog,
+  });
+  assert.deepEqual(warrior.candidates.map((candidate) => [candidate.itemId, candidate.recommended]), [
+    [1, true],
+    [3, true],
+    [2, false],
+  ]);
+});
+
+test("forever plate and mail unlock at level 40", () => {
+  const catalog = [
+    foreverPiece({ id: 1, name: "Plate", type: 5, armorType: 4, stats: { strength: 8 } }),
+    foreverPiece({ id: 2, name: "Mail", type: 5, armorType: 3, stats: { strength: 6 } }),
+    foreverPiece({ id: 3, name: "Leather", type: 5, armorType: 2, stats: { agility: 6 } }),
+  ];
+  const young = selectForeverCandidates({
+    character: foreverCharacter("Warrior", "Arms", 35, {}),
+    slot: "chest",
+    catalog: catalog.map((item) => ({ ...item, reqLvl: 30 })),
+  });
+  assert.deepEqual(young.candidates.map((candidate) => candidate.name), ["Mail", "Leather"]);
+  const grown = selectForeverCandidates({
+    character: foreverCharacter("Warrior", "Arms", 45),
+    slot: "chest",
+    catalog: catalog.map((item) => ({ ...item, reqLvl: 40 })),
+  });
+  assert.equal(grown.candidates[0].name, "Plate");
+  assert.equal(grown.candidates.some((candidate) => candidate.name === "Plate"), true);
+
+  const hunter = selectForeverCandidates({
+    character: foreverCharacter("Hunter", "Beast Mastery", 35),
+    slot: "chest",
+    catalog: catalog.map((item) => ({ ...item, reqLvl: 30, stats: { agility: 5 } })),
+  });
+  assert.equal(hunter.candidates.some((candidate) => candidate.name === "Mail"), false);
+  const hunterMail = selectForeverCandidates({
+    character: foreverCharacter("Hunter", "Beast Mastery", 45),
+    slot: "chest",
+    catalog: catalog.map((item) => ({ ...item, reqLvl: 40, stats: { agility: 5 } })),
+  });
+  assert.equal(hunterMail.candidates.some((candidate) => candidate.name === "Mail"), true);
+});
+
+test("forever ranking keeps off-stat weapons selectable below spec upgrades", () => {
+  const weapons = [
+    foreverPiece({ id: 1, name: "Caster Sword", type: 13, weaponType: 9, handType: 2, reqLvl: 50, ilvl: 59, stats: { intellect: 15, spellDamage: 30 } }),
+    foreverPiece({ id: 2, name: "Knight Sword", type: 13, weaponType: 9, handType: 2, reqLvl: 50, ilvl: 44, stats: { strength: 9, attackPower: 12, crit: 1 } }),
+  ];
+  const warrior = selectForeverCandidates({
+    character: foreverCharacter("Warrior", "Fury", 50),
+    slot: "mainHand",
+    catalog: weapons,
+  });
+  assert.deepEqual(warrior.candidates.map((candidate) => [candidate.name, candidate.recommended]), [
+    ["Knight Sword", true],
+    ["Caster Sword", false],
+  ]);
+
+  const chests = [
+    foreverPiece({ id: 3, name: "Strength Robe", type: 5, armorType: 1, stats: { strength: 8 } }),
+    foreverPiece({ id: 4, name: "Spell Robe", type: 5, armorType: 1, ilvl: 40, stats: { intellect: 10, spellDamage: 12 } }),
+  ];
+  const mage = selectForeverCandidates({
+    character: foreverCharacter("Mage", "Fire", 40),
+    slot: "chest",
+    catalog: chests,
+  });
+  assert.deepEqual(mage.candidates.map((candidate) => [candidate.name, candidate.recommended]), [
+    ["Spell Robe", true],
+    ["Strength Robe", false],
+  ]);
+});
+
+test("forever ranged slot returns icon, stats, and skips the equipped item", () => {
+  const catalog = [
+    foreverPiece({ id: 8, name: "Hunter Bow", type: 14, rangedWeaponType: 1, icon: "inv_weapon_bow_01", stats: { agility: 7 } }),
+    foreverPiece({ id: 9, name: "Mage Wand", type: 14, rangedWeaponType: 5, icon: "inv_wand_01", stats: { intellect: 5 } }),
+    foreverPiece({ id: 10, name: "Mage Only", type: 14, rangedWeaponType: 5, classAllowlist: ["Mage"], stats: { intellect: 4 } }),
+  ];
+  const hunter = selectForeverCandidates({
+    character: foreverCharacter("Hunter", "Marksmanship", 40, {
+      ranged: { itemId: 8, itemLevel: 42, tooltip: { requiredLevel: 40 } },
+    }),
+    slot: "ranged",
+    catalog,
+  });
+  assert.equal(hunter.game, "forever");
+  assert.deepEqual(hunter.equipped, { itemId: 8, itemLevel: 42, requiredLevel: 40 });
+  assert.deepEqual(hunter.candidates, []);
+
+  const mage = selectForeverCandidates({
+    character: foreverCharacter("Mage", "Frost", 40),
+    slot: "ranged",
+    catalog,
+  });
+  const wand = mage.candidates.find((candidate) => candidate.itemId === 9);
+  assert.deepEqual(mage.candidates.map((candidate) => candidate.itemId), [10, 9]);
+  assert.equal(wand.iconUrl, "https://wow.zamimg.com/images/wow/icons/large/inv_wand_01.jpg");
+  assert.deepEqual(wand.stats, { intellect: 5 });
+  assert.equal(selectForeverCandidates({
+    character: foreverCharacter("Warrior", "Arms", 40),
+    slot: "ranged",
+    catalog: [foreverPiece({ id: 11, name: "Plain", type: 14, rangedWeaponType: 5 })],
+  }).candidates.length, 0);
+  assert.equal(selectForeverCandidates({
+    character: foreverCharacter("Mage", "Frost", 40),
+    slot: "ranged",
+    catalog: [foreverPiece({ id: 12, name: "No Icon", type: 14, rangedWeaponType: 5, icon: "" })],
+  }).candidates[0].iconUrl, "");
+});
+
+test("forever raid ilvl fallback clamps at 60 and classic weapon skills stay accurate", () => {
+  assert.equal(foreverGateLevel({ reqLvl: 0, ilvl: 83 }), 60);
+  assert.equal(foreverGateLevel({ reqLvl: 60, ilvl: 83 }), 60);
+  assert.equal(foreverGateLevel({ reqLvl: 0, ilvl: 18 }), 18);
+
+  const raidSword = foreverPiece({
+    id: 83,
+    name: "Naxx Sword",
+    type: 13,
+    weaponType: 9,
+    handType: 4,
+    reqLvl: 0,
+    ilvl: 83,
+    stats: { strength: 20 },
+  });
+  const level55 = selectForeverCandidates({
+    character: foreverCharacter("Warrior", "Arms", 55),
+    slot: "mainHand",
+    catalog: [raidSword],
+  });
+  assert.deepEqual(level55.candidates.map((candidate) => candidate.requiredLevel), [60]);
+  const level49 = selectForeverCandidates({
+    character: foreverCharacter("Warrior", "Arms", 49),
+    slot: "mainHand",
+    catalog: [raidSword],
+  });
+  assert.deepEqual(level49.candidates, []);
+
+  const dagger = foreverPiece({ id: 2, name: "Dagger", type: 13, weaponType: 2, handType: 2, stats: { agility: 4 } });
+  assert.equal(canEquipForeverItem(dagger, { slot: "offHand", className: "Hunter", level: 40 }), true);
+  assert.equal(canEquipForeverItem(dagger, { slot: "offHand", className: "Shaman", level: 40 }), false);
+
+  const polearm = foreverPiece({ id: 3, name: "Polearm", type: 13, weaponType: 6, handType: 4, stats: { agility: 8 } });
+  const staff = foreverPiece({ id: 4, name: "Staff", type: 13, weaponType: 8, handType: 4, stats: { intellect: 8 } });
+  assert.equal(canEquipForeverItem(polearm, { slot: "mainHand", className: "Druid", level: 40 }), false);
+  assert.equal(canEquipForeverItem(staff, { slot: "mainHand", className: "Druid", level: 40 }), true);
 });

@@ -91,6 +91,33 @@ test("a Forever request uses the selected spec APL, 3000 iterations, and a 180s 
   assert.equal(built.request.encounter.targets[0].name, "Raid Target");
 });
 
+test("a gear swap replaces one Forever slot and fills an empty slot", () => {
+  const character = {
+    name: "Xaryu",
+    race: "Gnome",
+    class: "Mage",
+    items: {
+      head: { itemId: 5, enchantIds: [9] },
+      mainHand: { itemId: 18837, enchantIds: [123] },
+    },
+    foreverTalents: {
+      trees: [{ name: "Frost", points: 31 }],
+      talents: [{ tree: "Frost", talentId: 135309, spellId: 11070, rank: 5 }],
+    },
+  };
+  const replaced = buildForeverRequest(character, { slot: "mainHand", itemId: 999 });
+  const replacedPlayer = replaced.request.raid.parties[0].players[0];
+  assert.deepEqual(replacedPlayer.equipment.items[14], { id: 999 });
+  assert.deepEqual(replacedPlayer.equipment.items[0], { id: 5, enchant: 9 });
+  assert.equal(replacedPlayer.talentsString, "--05");
+
+  const filled = buildForeverRequest(character, { slot: "offHand", itemId: 77 });
+  const filledItems = filled.request.raid.parties[0].players[0].equipment.items;
+  assert.deepEqual(filledItems[15], { id: 77 });
+  assert.deepEqual(filledItems[14], { id: 18837, enchant: 123 });
+  assert.deepEqual(filledItems[16], {});
+});
+
 test("progress lines and the wowsims result parse into dps, error, breakdown, and seconds oom", () => {
   assert.equal(parseForeverProgress("Sim Progress: 1500 / 3000\n"), 50);
   assert.equal(parseForeverProgress("other 1/2\nSim Progress: 3000 / 3000\n"), 100);

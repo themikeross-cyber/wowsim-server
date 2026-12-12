@@ -231,8 +231,22 @@ function equipmentItem(item) {
   return equipped;
 }
 
-export function mapEquipment(items) {
-  return equipmentSlots.map((slot) => equipmentItem(items?.[slot]));
+export function mapEquipment(items, swap = null) {
+  return equipmentSlots.map((slot) => {
+    if (swap?.slot === slot) return { id: swap.itemId };
+    return equipmentItem(items?.[slot]);
+  });
+}
+
+function characterWithSwap(character, swap) {
+  if (!swap) return character;
+  return {
+    ...character,
+    items: {
+      ...character?.items,
+      [swap.slot]: { itemId: swap.itemId },
+    },
+  };
 }
 
 function professionFields(character) {
@@ -254,14 +268,15 @@ function professionFields(character) {
   return fields;
 }
 
-export function buildForeverRequest(character) {
-  const spec = selectForeverSpec(character);
+export function buildForeverRequest(character, swap = null) {
+  const equipped = characterWithSwap(character, swap);
+  const spec = selectForeverSpec(equipped);
   if (!spec) {
     const error = new Error("Sim failed");
     error.safeMessage = "Sim failed";
     throw error;
   }
-  const rotationId = spec.twoHandRotation && character?.items?.offHand?.itemId == null
+  const rotationId = spec.twoHandRotation && equipped?.items?.offHand?.itemId == null
     ? spec.twoHandRotation
     : spec.rotation;
   const raceName = String(character?.race ?? "").trim().toLowerCase();
@@ -269,7 +284,7 @@ export function buildForeverRequest(character) {
     name: character?.name || "Player",
     race: races[raceName] ?? "RaceHuman",
     class: classes[character?.class] ?? "ClassUnknown",
-    equipment: { items: mapEquipment(character?.items) },
+    equipment: { items: mapEquipment(character?.items, swap) },
     buffs: individualBuffs,
     talentsString: buildTalentsString(character),
     rotation: rotationFor(rotationId),

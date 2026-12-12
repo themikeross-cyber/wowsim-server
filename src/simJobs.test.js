@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { createServer, request as httpRequest } from "node:http";
 import test from "node:test";
-import { createSimJobs, parseProgress, parseSimcReport, SimQueueFullError } from "./simJobs.js";
+import express from "express";
+import { createSimJobs, parseProgress, parseSimcReport, SimQueueFullError, simSwapKey, validateSimPost } from "./simJobs.js";
 
 const report = {
   version: "1210-01",
@@ -164,4 +166,133 @@ test("a finished sim is saved once for each signed-in user", async () => {
   jobs.enqueue({ ...character("Liadra"), userId: 9 });
   await waitFor(() => (saved.length > 1 ? true : null));
   assert.deepEqual(saved, [[4], [9]]);
+});
+
+test("baseline and swapped sims keep distinct cache keys", async () => {
+  const head = { slot: "head", itemId: 10, itemLevel: 280 };
+  const otherItem = { slot: "head", itemId: 11, itemLevel: 280 };
+  assert.equal(simSwapKey(null), "baseline");
+  assert.equal(simSwapKey(head), "head:10:280");
+  assert.equal(simSwapKey({ slot: "offHand", itemId: 4 }), "offHand:4:");
+  assert.notEqual(simSwapKey(null), simSwapKey(head));
+  assert.notEqual(simSwapKey(head), simSwapKey({ ...head, itemLevel: 281 }));
+  assert.notEqual(simSwapKey(head), simSwapKey(otherItem));
+
+  const built = [];
+  const jobs = createSimJobs({
+    now: () => 1_700_000_000_000,
+    fetchCharacter: async () => ({ game: "midnight" }),
+    buildSimcProfile: (_character, swap) => {
+      built.push(swap);
+      return "profile";
+    },
+    runSimulation: async () => report,
+  });
+  const baseline = jobs.enqueue(character("Liadra"));
+  const swapped = jobs.enqueue({ ...character("Liadra"), swap: head });
+  const sameSwap = jobs.enqueue({ ...character("Liadra"), swap: { ...head } });
+  const different = jobs.enqueue({ ...character("Liadra"), swap: otherItem });
+  assert.notEqual(swapped.jobId, baseline.jobId);
+  assert.equal(sameSwap.jobId, swapped.jobId);
+  assert.notEqual(different.jobId, swapped.jobId);
+  assert.equal(jobs.get(baseline.jobId).body.swap, null);
+
+  const settled = await waitFor(() => {
+    const job = jobs.get(swapped.jobId).body;
+    return job.status === "done" && built.length >= 2 ? job : null;
+  });
+  assert.deepEqual(built.slice(0, 2), [null, head]);
+  assert.deepEqual(settled.swap, head);
+  assert.deepEqual(settled.result.swap, head);
+  assert.equal(jobs.get(baseline.jobId).body.result.swap, null);
+});
+
+function simBody(swap, game = "midnight") {
+  return {
+    region: "us",
+    realm: game === "forever" ? "" : "Area 52",
+    name: "Liadra",
+    game,
+    ...(swap === undefined ? {} : { swap }),
+  };
+}
+
+function postSim(port, body) {
+  return new Promise((resolve, reject) => {
+    const payload = Buffer.from(JSON.stringify(body));
+    const req = httpRequest({
+      hostname: "127.0.0.1",
+      port,
+      path: "/api/sim",
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "content-length": payload.length,
+      },
+    }, (res) => {
+      const chunks = [];
+      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("end", () => {
+        const text = Buffer.concat(chunks).toString("utf8");
+        resolve({ status: res.statusCode, json: text ? JSON.parse(text) : null });
+      });
+    });
+    req.on("error", reject);
+    req.write(payload);
+    req.end();
+  });
+}
+
+async function withSimServer(run) {
+  const app = express();
+  app.use(express.json());
+  app.post("/api/sim", (req, res) => {
+    const parsed = validateSimPost(req.body ?? {});
+    if (parsed.error) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+    res.status(202).json({ swap: parsed.swap ?? null });
+  });
+  const server = createServer(app);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    return await run(server.address().port);
+  } finally {
+    await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+  }
+}
+
+test("POST /api/sim rejects a malformed swap", async () => {
+  await withSimServer(async (port) => {
+    const rejected = [
+      [simBody({ slot: "bag", itemId: 1 }), "Invalid swap slot"],
+      [simBody({ slot: "ranged", itemId: 1 }), "Invalid swap slot"],
+      [simBody({ slot: "head", itemId: 0 }), "Invalid swap item"],
+      [simBody({ slot: "head", itemId: -3 }), "Invalid swap item"],
+      [simBody({ slot: "head", itemId: 1.2 }), "Invalid swap item"],
+      [simBody({ slot: "head" }), "Invalid swap item"],
+      [simBody({ slot: "head", itemId: 5, itemLevel: 0 }), "Invalid swap item level"],
+      [simBody({ slot: "head", itemId: 5, itemLevel: 1001 }), "Invalid swap item level"],
+      [simBody({ slot: "head", itemId: 5, itemLevel: 2.5 }), "Invalid swap item level"],
+      [simBody("sword"), "Invalid swap"],
+      [simBody([]), "Invalid swap"],
+    ];
+    for (const [body, error] of rejected) {
+      const response = await postSim(port, body);
+      assert.equal(response.status, 400, error);
+      assert.deepEqual(response.json, { error });
+    }
+
+    const omitted = await postSim(port, simBody(undefined));
+    const explicitNull = await postSim(port, simBody(null));
+    const withoutLevel = await postSim(port, simBody({ slot: "head", itemId: 5 }));
+    const withLevel = await postSim(port, simBody({ slot: "head", itemId: 5, itemLevel: 1000 }));
+    const ranged = await postSim(port, simBody({ slot: "ranged", itemId: 8 }, "forever"));
+    assert.deepEqual(omitted, { status: 202, json: { swap: null } });
+    assert.deepEqual(explicitNull, { status: 202, json: { swap: null } });
+    assert.deepEqual(withoutLevel, { status: 202, json: { swap: { slot: "head", itemId: 5 } } });
+    assert.deepEqual(withLevel, { status: 202, json: { swap: { slot: "head", itemId: 5, itemLevel: 1000 } } });
+    assert.deepEqual(ranged, { status: 202, json: { swap: { slot: "ranged", itemId: 8 } } });
+  });
 });

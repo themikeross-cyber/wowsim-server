@@ -66,8 +66,9 @@ const armorByClass = {
   Warrior: "Plate",
 };
 
-export function isItemSlot(slot) {
-  return itemSlots.has(slot);
+export function isItemSlot(slot, game = "midnight") {
+  if (itemSlots.has(slot)) return true;
+  return game === "forever" && slot === "ranged";
 }
 
 function sameText(left, right) {
@@ -96,7 +97,7 @@ function classAllowed(item, className) {
   return classes.some((name) => sameText(name, className));
 }
 
-function canEquip(item, { slot, className, specName, primaryStat }) {
+function canEquip(item, { slot, className, specName }) {
   const inventoryType = String(item.inventoryType ?? "").trim().toUpperCase();
   if (!inventoryTypesFor(slot, className, specName).includes(inventoryType)) return false;
   if (armorSlots.has(slot)) {
@@ -105,9 +106,12 @@ function canEquip(item, { slot, className, specName, primaryStat }) {
     if (!sameText(item.itemClass, "Armor")) return false;
     if (!sameText(item.itemSubclass, expected)) return false;
   }
-  if (!primaryMatches(item, primaryStat)) return false;
   if (!classAllowed(item, className)) return false;
   return true;
+}
+
+function isRecommended(item, primaryStat) {
+  return primaryMatches(item, primaryStat);
 }
 
 function compareCandidates(a, b) {
@@ -124,6 +128,7 @@ export function selectGearCandidates({ character, slot, catalog = [], spec = nul
   if (typeof character?.level !== "number" || character.level < 90) {
     return {
       slot,
+      game: "midnight",
       candidates: [],
       message: level90Message,
     };
@@ -144,7 +149,6 @@ export function selectGearCandidates({ character, slot, catalog = [], spec = nul
       slot,
       className: character.class,
       specName: character.activeSpec,
-      primaryStat: spec?.primaryStat,
     })) continue;
     const options = levelOptions(equippedLevel, item.canReach344 === true);
     if (options.length === 0) continue;
@@ -158,12 +162,17 @@ export function selectGearCandidates({ character, slot, catalog = [], spec = nul
         encounterIndex: item.source.encounterIndex,
       },
       levelOptions: options,
+      recommended: isRecommended(item, spec?.primaryStat),
     });
   }
 
-  candidates.sort(compareCandidates);
+  candidates.sort((left, right) => {
+    if (left.recommended !== right.recommended) return left.recommended ? -1 : 1;
+    return compareCandidates(left, right);
+  });
   return {
     slot,
+    game: "midnight",
     equipped: { itemId: equippedItemId, itemLevel: equippedLevel },
     candidates,
   };

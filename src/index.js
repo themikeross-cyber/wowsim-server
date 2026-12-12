@@ -34,13 +34,14 @@ import { authNoStore, authOriginGuard, securityHeaders, setRetryAfter } from "./
 import { BlizzardFailure, CharacterNotFound, ForeverUnavailable, fetchCharacter, fetchRealms, isRegion, validateCharacterQuery } from "./character.js";
 import { fetchGearCatalog } from "./gearCatalog.js";
 import { isItemSlot, selectGearCandidates } from "./gearCandidates.js";
+import { selectForeverCandidates } from "./foreverGear.js";
 import { fetchSpecializations, findSpecialization } from "./specs.js";
 import { log } from "./logger.js";
 import { searchAppCorpus } from "./search.js";
 import { getWowsimVersion } from "./foreverSim.js";
 import { clearUserHistory, getUserHistory, recordSearchHistory, recordSimHistory } from "./history.js";
 import { getSimcVersion } from "./simc.js";
-import { getSimJob, setSimFinishedHandler, SimQueueFullError, startSim } from "./simJobs.js";
+import { getSimJob, setSimFinishedHandler, SimQueueFullError, startSim, validateSimPost } from "./simJobs.js";
 import { buildSimcProfile, SimcProfileError } from "./simcProfile.js";
 
 const { Pool } = pg;
@@ -488,6 +489,8 @@ app.get("/api/items/candidates", async (req, res) => {
   const realm = typeof req.query.realm === "string" ? req.query.realm.trim() : "";
   const name = typeof req.query.name === "string" ? req.query.name.trim() : "";
   const slot = typeof req.query.slot === "string" ? req.query.slot.trim() : "";
+  const rawGame = typeof req.query.game === "string" ? req.query.game.trim().toLowerCase() : "";
+  const game = rawGame || "midnight";
 
   function finish(status, payload) {
     const candidateCount = Array.isArray(payload?.candidates) ? payload.candidates.length : 0;
@@ -501,18 +504,26 @@ app.get("/api/items/candidates", async (req, res) => {
     res.status(status).json(payload);
   }
 
-  const invalid = validateCharacterQuery({ region, realm, name, game: "midnight" });
+  if (!isGame(game)) {
+    finish(400, { error: "Invalid game" });
+    return;
+  }
+  const invalid = validateCharacterQuery({ region, realm, name, game });
   if (invalid) {
     finish(400, { error: invalid });
     return;
   }
-  if (!isItemSlot(slot)) {
+  if (!isItemSlot(slot, game)) {
     finish(400, { error: "Invalid slot" });
     return;
   }
 
   try {
-    const character = await fetchCharacter({ region, realm, name, game: "midnight" });
+    const character = await fetchCharacter({ region, realm, name, game });
+    if (game === "forever") {
+      finish(200, selectForeverCandidates({ character, slot }));
+      return;
+    }
     if (typeof character.level !== "number" || character.level < 90) {
       finish(200, selectGearCandidates({ character, slot }));
       return;
@@ -525,6 +536,10 @@ app.get("/api/items/candidates", async (req, res) => {
     if (!spec) throw new BlizzardFailure();
     finish(200, selectGearCandidates({ character, catalog, slot, spec }));
   } catch (error) {
+    if (error instanceof ForeverUnavailable) {
+      finish(501, { error: "Forever character lookup isn't available yet" });
+      return;
+    }
     if (error instanceof CharacterNotFound) {
       finish(404, { error: "Character not found" });
       return;
@@ -603,18 +618,13 @@ function rememberCharacterSearch(req, character) {
 
 app.post("/api/sim", async (req, res) => {
   const started = Date.now();
-  const body = req.body ?? {};
-  const region = typeof body.region === "string" ? body.region.trim().toLowerCase() : "";
-  const realm = typeof body.realm === "string" ? body.realm.trim() : "";
-  const name = typeof body.name === "string" ? body.name.trim() : "";
-  const rawGame = typeof body.game === "string" ? body.game.trim().toLowerCase() : "";
-  const game = rawGame || "midnight";
+  const parsed = validateSimPost(req.body ?? {});
 
   function finish(status, payload, jobId = null) {
     log.info("sim_request", {
       route: "/api/sim",
-      game: game === "midnight" || game === "forever" ? game : null,
-      region: isRegion(region) ? region : null,
+      game: parsed.game === "midnight" || parsed.game === "forever" ? parsed.game : null,
+      region: isRegion(parsed.region) ? parsed.region : null,
       status,
       ms: Math.round(Date.now() - started),
       jobId,
@@ -622,14 +632,8 @@ app.post("/api/sim", async (req, res) => {
     res.status(status).json(payload);
   }
 
-  if (game !== "midnight" && game !== "forever") {
-    finish(400, { error: "Invalid game" });
-    return;
-  }
-
-  const invalid = validateCharacterQuery({ region, realm, name, game });
-  if (invalid) {
-    finish(400, { error: invalid });
+  if (parsed.error) {
+    finish(400, { error: parsed.error });
     return;
   }
 
@@ -642,7 +646,14 @@ app.post("/api/sim", async (req, res) => {
   }
 
   try {
-    const { jobId } = startSim({ region, realm, name, game, userId });
+    const { jobId } = startSim({
+      region: parsed.region,
+      realm: parsed.realm,
+      name: parsed.name,
+      game: parsed.game,
+      userId,
+      swap: parsed.swap,
+    });
     finish(202, { jobId }, jobId);
   } catch (error) {
     if (error instanceof SimQueueFullError) {

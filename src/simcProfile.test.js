@@ -93,6 +93,22 @@ test("Devourer is a ranged caster", () => {
   assert.match(text, /^spec=devourer$/m);
 });
 
+test("a gear swap replaces an equipped slot and fills an empty slot", () => {
+  const replaced = buildSimcProfile(retPaladin(), { slot: "head", itemId: 999, itemLevel: 300 });
+  assert.match(replaced, /^head=,id=999,ilevel=300$/m);
+  assert.equal(replaced.includes("bonus_id=6652/10390/10255"), false);
+  assert.equal(replaced.includes("enchant_id=7334"), false);
+  assert.match(replaced, /^neck=,id=250247,gem_id=213743\/213455$/m);
+  assert.match(replaced, /^waist=,id=244595,bonus_id=12247\/12246,crafted_stats=49\/36$/m);
+
+  const filled = buildSimcProfile(retPaladin(), { slot: "offHand", itemId: 42, itemLevel: 250 });
+  assert.match(filled, /^off_hand=,id=42,ilevel=250$/m);
+  assert.match(filled, /^main_hand=,id=259951,bonus_id=6652\/12774,enchant_id=7409$/m);
+
+  const withoutLevel = buildSimcProfile(retPaladin(), { slot: "offHand", itemId: 42 });
+  assert.match(withoutLevel, /^off_hand=,id=42$/m);
+});
+
 test("rejects Forever characters", () => {
   assert.throws(
     () => buildSimcProfile(retPaladin({ game: "forever", talentLoadout: null })),

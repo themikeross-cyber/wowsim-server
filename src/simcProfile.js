@@ -104,7 +104,13 @@ function itemLine(slot, item) {
   return parts.join(",");
 }
 
-export function buildSimcProfile(character) {
+function swappedItemLine(slot, swap) {
+  const parts = [`${slot}=`, `id=${swap.itemId}`];
+  if (swap.itemLevel != null) parts.push(`ilevel=${swap.itemLevel}`);
+  return parts.join(",");
+}
+
+export function buildSimcProfile(character, swap = null) {
   if (character?.game === "forever") {
     throw new SimcProfileError("SimulationCraft profiles are retail only", 400);
   }
@@ -126,6 +132,10 @@ export function buildSimcProfile(character) {
   ];
 
   for (const [key, slot] of slots) {
+    if (swap?.slot === key) {
+      lines.push(swappedItemLine(slot, swap));
+      continue;
+    }
     const item = character.items?.[key];
     if (!item || item.itemId == null) continue;
     lines.push(itemLine(slot, item));
