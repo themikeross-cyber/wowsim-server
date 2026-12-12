@@ -1,0 +1,294 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import dotenv from "dotenv";
+import pg from "pg";
+import { flagChunk, proposeChunkRename, updateChunkSection } from "../src/corpusCleanup.js";
+
+const { Pool } = pg;
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const readRowsSql = `SELECT id, source, chunk_index, content, game_version, section
+FROM app_corpus_chunks
+ORDER BY id`;
+
+function headingsIn(content) {
+  const headings = [];
+  let inFence = false;
+  for (const line of String(content ?? "").replace(/\r\n/g, "\n").split("\n")) {
+    if (/^\s*(```|~~~)/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const match = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+    if (!match) continue;
+    const heading = match[2].trim();
+    if (heading && !headings.includes(heading)) headings.push(heading);
+  }
+  return headings;
+}
+
+function collapsed(value) {
+  return String(value ?? "").replace(/\s+/g, " ").trim();
+}
+
+function editDistance(left, right) {
+  const a = [...left];
+  const b = [...right];
+  if (Math.abs(a.length - b.length) > 1) return 2;
+  const row = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i += 1) {
+    let previous = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const current = row[j];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, previous + cost);
+      previous = current;
+    }
+  }
+  return row[b.length];
+}
+
+function renamedWowSim(value) {
+  const text = String(value ?? "");
+  if (!text.includes("WowSim")) return null;
+  const proposed = text.replace(/WowSim99|WowSim/g, "WoWsim99");
+  return proposed === text ? null : proposed;
+}
+
+function versionMismatch(row) {
+  const source = String(row.source ?? "").replace(/\\/g, "/").toLowerCase();
+  const version = String(row.game_version ?? "");
+  const midnight = source.includes("/midnight/") || source.includes("retail-midnight");
+  const forever = source.includes("/forever/") || source.includes("forever-classic");
+  if (version === "forever" && midnight && !forever) {
+    return "source path names Midnight while game_version is forever";
+  }
+  if (version === "midnight" && forever && !midnight) {
+    return "source path names Forever while game_version is midnight";
+  }
+  return "";
+}
+
+function truncatedHeading(section, headings) {
+  const label = collapsed(section);
+  if (label.length < 4) return "";
+  const longer = headings.filter((heading) => heading.startsWith(label) && heading.length > label.length);
+  if (longer.length !== 1) return "";
+  const next = longer[0].charAt(label.length);
+  if (next === " " || next === ":" || next === "-" || next === "(") return "";
+  return longer[0];
+}
+
+function sectionEdits(row) {
+  const section = String(row.section ?? "");
+  const headings = headingsIn(row.content);
+  const trimmed = collapsed(section);
+  const stale = renamedWowSim(section);
+  if (stale != null) {
+    return [{
+      type: "propose",
+      field: "section",
+      before: section,
+      proposed: stale,
+      reason: "stale WowSim name",
+    }];
+  }
+  if (trimmed === "") {
+    if (headings.length === 1) {
+      return [{ type: "update", after: headings[0] }];
+    }
+    return [{
+      type: "flag",
+      field: "section",
+      before: section,
+      reason: headings.length === 0
+        ? "blank section without a heading"
+        : "blank section without a single exact heading",
+    }];
+  }
+  const cutOff = truncatedHeading(section, headings);
+  if (cutOff) {
+    return [{
+      type: "flag",
+      field: "section",
+      before: section,
+      reason: `truncated label; full heading is "${cutOff}"`,
+    }];
+  }
+  const caseMatches = headings.filter((heading) => collapsed(heading).toLowerCase() === trimmed.toLowerCase());
+  if (caseMatches.length === 1 && caseMatches[0] !== section) {
+    return [{ type: "update", after: caseMatches[0] }];
+  }
+  if (headings.length === 1 && editDistance(trimmed.toLowerCase(), collapsed(headings[0]).toLowerCase()) === 1 && headings[0] !== section) {
+    return [{ type: "update", after: headings[0] }];
+  }
+  if (trimmed !== section) {
+    return [{ type: "update", after: trimmed }];
+  }
+  return [];
+}
+
+export function planCorpusCleanup(rows) {
+  const actions = [];
+  for (const row of rows) {
+    const content = String(row.content ?? "");
+    if (content.trim() === "") {
+      actions.push({
+        type: "flag",
+        id: row.id,
+        field: "content",
+        before: content,
+        reason: "empty content",
+      });
+    }
+    const mismatch = versionMismatch(row);
+    if (mismatch) {
+      actions.push({
+        type: "flag",
+        id: row.id,
+        field: "game_version",
+        before: row.game_version,
+        reason: mismatch,
+      });
+    }
+    const sourceRename = renamedWowSim(row.source);
+    if (sourceRename != null) {
+      actions.push({
+        type: "propose",
+        id: row.id,
+        field: "source",
+        before: row.source,
+        proposed: sourceRename,
+        reason: "stale WowSim name",
+      });
+    }
+    for (const edit of sectionEdits(row)) {
+      actions.push({ ...edit, id: row.id });
+    }
+  }
+
+  const groups = new Map();
+  for (const row of rows) {
+    const content = String(row.content ?? "");
+    if (content === "") continue;
+    const ids = groups.get(content) ?? [];
+    ids.push(row.id);
+    groups.set(content, ids);
+  }
+  for (const ids of groups.values()) {
+    if (ids.length < 2) continue;
+    const listed = ids.join(", ");
+    for (const id of ids) {
+      const row = rows.find((item) => item.id === id);
+      actions.push({
+        type: "flag",
+        id,
+        field: "section",
+        before: row?.section ?? "",
+        reason: `exact-content duplicate group: ${listed}`,
+      });
+    }
+  }
+  return actions;
+}
+
+export async function applyCorpusCleanup(client, rows, author = "chore-run") {
+  const applied = [];
+  for (const action of planCorpusCleanup(rows)) {
+    if (action.type === "update") {
+      applied.push(await updateChunkSection(client, { id: action.id, after: action.after, author }));
+      continue;
+    }
+    if (action.type === "propose") {
+      applied.push(proposeChunkRename({
+        id: action.id,
+        field: action.field,
+        before: action.before,
+        proposed: action.proposed,
+        reason: action.reason,
+        author,
+      }));
+      continue;
+    }
+    applied.push(flagChunk({
+      id: action.id,
+      field: action.field,
+      before: action.before,
+      reason: action.reason,
+      author,
+    }));
+  }
+  return {
+    checked: rows.length,
+    touches: applied,
+  };
+}
+
+function reportBody(summary) {
+  const lines = [
+    `# Corpus cleanup ${new Date().toISOString().slice(0, 10)}`,
+    "",
+    `Checked ${summary.checked} rows.`,
+    "",
+    "## Changes",
+    "",
+  ];
+  const updates = summary.touches.filter((touch) => touch.action === "updated");
+  if (updates.length === 0) lines.push("No section labels were changed.");
+  for (const touch of updates) {
+    lines.push(`- ${touch.record} ${touch.field}: "${touch.before}" -> "${touch.after}" (${touch.author})`);
+  }
+  lines.push("", "## Flags and proposed renames", "");
+  const held = summary.touches.filter((touch) => touch.action !== "updated");
+  if (held.length === 0) lines.push("No rows were flagged or proposed.");
+  for (const touch of held) {
+    const proposed = touch.proposed === undefined ? "" : ` proposed "${touch.proposed}"`;
+    lines.push(`- ${touch.record} ${touch.field} ${touch.action}: "${touch.before}" -> "${touch.after}"${proposed}. ${touch.reason} (${touch.author})`);
+  }
+  lines.push("");
+  return lines.join("\n");
+}
+
+function databaseFailure(error) {
+  console.error("Database request failed");
+  if (error && typeof error === "object" && error.code) console.error(error.code);
+}
+
+async function main() {
+  dotenv.config({ path: join(root, ".env"), quiet: true });
+  if (!process.env.DATABASE_URL) {
+    console.error("DATABASE_URL is not set");
+    return 1;
+  }
+  const pool = new Pool({
+    connectionString: process.env.DATABASE_URL,
+    ssl: true,
+  });
+  pool.on("error", () => {});
+  const client = await pool.connect();
+  try {
+    const result = await client.query(readRowsSql);
+    const summary = await applyCorpusCleanup(client, result.rows);
+    const reportPath = join(root, "reports", `corpus-cleanup-${new Date().toISOString().slice(0, 10)}.md`);
+    mkdirSync(dirname(reportPath), { recursive: true });
+    writeFileSync(reportPath, reportBody(summary), "utf8");
+    const updated = summary.touches.filter((touch) => touch.action === "updated").length;
+    const flagged = summary.touches.filter((touch) => touch.action === "flagged").length;
+    const proposed = summary.touches.filter((touch) => touch.action === "rename_proposed_not_applied").length;
+    console.log(`Checked ${summary.checked} rows. Updated ${updated}. Flagged ${flagged}. Proposed ${proposed}.`);
+    console.log(reportPath);
+    return 0;
+  } catch (error) {
+    databaseFailure(error);
+    return 1;
+  } finally {
+    client.release();
+    await pool.end();
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exitCode = await main();
+}
