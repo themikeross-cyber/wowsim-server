@@ -31,8 +31,8 @@ import {
 } from "./authEmail.js";
 import { handleContact } from "./contact.js";
 import { authNoStore, authOriginGuard, securityHeaders, setRetryAfter } from "./httpSecurity.js";
-import { BlizzardFailure, CharacterNotFound, ForeverUnavailable, fetchCharacter, fetchRealms, isRegion, validateCharacterQuery } from "./character.js";
-import { fetchGearCatalog } from "./gearCatalog.js";
+import { BlizzardFailure, CharacterNotFound, ForeverUnavailable, fetchCharacter, fetchItemIconUrl, fetchRealms, isRegion, validateCharacterQuery } from "./character.js";
+import { backfillCandidateIcons, fetchGearCatalog } from "./gearCatalog.js";
 import { handleItemPreview } from "./itemPreview.js";
 import { readEnchantQuery } from "./enchants.js";
 import { isItemSlot, selectGearCandidates } from "./gearCandidates.js";
@@ -538,7 +538,17 @@ app.get("/api/items/candidates", async (req, res) => {
     ]);
     const spec = findSpecialization(specializations, character.class, character.activeSpec);
     if (!spec) throw new BlizzardFailure();
-    finish(200, selectGearCandidates({ character, catalog, slot, spec }));
+    const result = selectGearCandidates({ character, catalog, slot, spec });
+    try {
+      await backfillCandidateIcons(
+        catalog,
+        result.candidates,
+        (itemId) => fetchItemIconUrl(region, itemId),
+      );
+    } catch {
+      // Icons are optional. The candidate list still returns when Blizzard has no icon.
+    }
+    finish(200, result);
   } catch (error) {
     const reason = error?.message || error?.name;
     if (error instanceof ForeverUnavailable) {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { loadGearCatalog, matchJournalInstances, selectJournalTier } from "./gearCatalog.js";
+import { backfillCandidateIcons, loadGearCatalog, matchJournalInstances, selectJournalTier } from "./gearCatalog.js";
+import { selectGearCandidates } from "./gearCandidates.js";
 import { log } from "./logger.js";
 
 const tiers = [
@@ -45,6 +46,18 @@ function equippable(id, name) {
     item_subclass: { name: "Cloth" },
     quality: { type: "EPIC" },
     preview_item: { stats: [{ type: { type: "INTELLECT" } }] },
+  };
+}
+
+function weapon(id, name, inventoryType = "TWOHWEAPON") {
+  return {
+    ...equippable(id, name),
+    inventory_type: { type: inventoryType },
+    item_class: { name: "Weapon" },
+    item_subclass: { name: "Sword" },
+    preview_item: {
+      stats: [{ type: { type: "STRENGTH", name: "Strength" }, value: 400 }],
+    },
   };
 }
 
@@ -398,4 +411,271 @@ test("a journal with no tiers and no instances logs gear_catalog_failed", async 
   } finally {
     log.warn = original;
   }
+});
+
+test("Current Season still gains The Venomous Abyss when it only lists older raids", async () => {
+  const calls = [];
+  const fetchData = async (path, namespace) => {
+    calls.push([path, namespace]);
+    if (path === "/data/wow/journal-expansion/index") {
+      return {
+        tiers: [
+          { id: 40, name: "Midnight" },
+          { id: 70, name: "Current Season" },
+        ],
+      };
+    }
+    if (path === "/data/wow/journal-expansion/70") {
+      return {
+        id: 70,
+        name: "Current Season",
+        raids: [
+          { id: 11, name: "March on Quel'Danas" },
+          { id: 12, name: "The Voidspire" },
+        ],
+        dungeons: [
+          { id: 13, name: "Predaxas" },
+          { id: 14, name: "Thorm'belan" },
+        ],
+      };
+    }
+    if (path === "/data/wow/journal-instance/index") {
+      return {
+        instances: [
+          { id: 11, name: "March on Quel'Danas" },
+          { id: 12, name: "The Voidspire" },
+          { id: 13, name: "Predaxas" },
+          { id: 14, name: "Thorm'belan" },
+          { id: 40, name: "The Venomous Abyss" },
+          { id: 77, name: "Maze Overlook" },
+        ],
+      };
+    }
+    if (path === "/data/wow/mythic-keystone/season/index") return { current_season: { id: 16 } };
+    if (path === "/data/wow/mythic-keystone/season/16") return { dungeons: [{ id: 4 }] };
+    if (path === "/data/wow/mythic-keystone/dungeon/4") return { name: "Maze Overlook" };
+    if (path === "/data/wow/journal-instance/11") {
+      return {
+        name: "March on Quel'Danas",
+        category: { type: "RAID" },
+        encounters: [{ id: 111 }, { id: 112 }, { id: 113 }],
+      };
+    }
+    if (path === "/data/wow/journal-instance/12") return { name: "The Voidspire", encounters: [] };
+    if (path === "/data/wow/journal-instance/13") return { name: "Predaxas", encounters: [] };
+    if (path === "/data/wow/journal-instance/14") return { name: "Thorm'belan", encounters: [] };
+    if (path === "/data/wow/journal-instance/40") {
+      return {
+        name: "The Venomous Abyss",
+        encounters: [{ id: 401 }, { id: 402 }, { id: 403 }],
+      };
+    }
+    if (path === "/data/wow/journal-instance/77") {
+      return { name: "Maze Overlook", encounters: [{ id: 770 }] };
+    }
+    if (path === "/data/wow/journal-encounter/111") {
+      return { name: "First", items: [{ item: { id: 1100 } }] };
+    }
+    if (path === "/data/wow/journal-encounter/112") return { name: "Middle", items: [] };
+    if (path === "/data/wow/journal-encounter/113") return { name: "Last", items: [] };
+    if (path === "/data/wow/journal-encounter/401") {
+      return { name: "Chimaerus", items: [{ item: { id: 4000 } }] };
+    }
+    if (path === "/data/wow/journal-encounter/402") return { name: "Beloren", items: [] };
+    if (path === "/data/wow/journal-encounter/403") {
+      return {
+        name: "The Coiled Altar",
+        items: [{ item: { id: 4001 } }, { item: { id: 4002 } }],
+      };
+    }
+    if (path === "/data/wow/journal-encounter/770") {
+      return { name: "Overlook", items: [{ item: { id: 7700 } }] };
+    }
+    if (path === "/data/wow/item/1100") return weapon(1100, "Quel'Danas Warblade");
+    if (path === "/data/wow/item/4000") return weapon(4000, "Early Abyss Blade");
+    if (path === "/data/wow/item/4001") return weapon(4001, "Maze-roa, Warlord's Fury");
+    if (path === "/data/wow/item/4002") return weapon(4002, "Side Blade", "WEAPON");
+    if (path === "/data/wow/item/7700") return equippable(7700, "Overlook Cowl");
+    throw new Error(`unexpected ${path}`);
+  };
+
+  const items = await loadGearCatalog("us", {
+    fetchData,
+    fetchIcon: async () => "https://icons.example/item.jpg",
+  });
+  const paths = calls.map((call) => call[0]);
+  const maze = items.find((item) => item.name === "Maze-roa, Warlord's Fury");
+  const early = items.find((item) => item.name === "Early Abyss Blade");
+  assert.equal(paths.filter((path) => path === "/data/wow/journal-instance/index").length, 1);
+  assert.deepEqual(calls.find((call) => call[0] === "/data/wow/journal-instance/index"), [
+    "/data/wow/journal-instance/index",
+    "static-us",
+  ]);
+  assert.equal(paths.includes("/data/wow/journal-expansion/40"), false);
+  assert.equal(paths.includes("/data/wow/journal-instance/11"), true);
+  assert.equal(paths.includes("/data/wow/journal-instance/12"), true);
+  assert.equal(paths.includes("/data/wow/journal-instance/13"), true);
+  assert.equal(paths.includes("/data/wow/journal-instance/14"), true);
+  assert.equal(paths.includes("/data/wow/journal-instance/40"), true);
+  assert.equal(paths.includes("/data/wow/journal-instance/77"), true);
+  assert.equal(maze.inventoryType, "TWOHWEAPON");
+  assert.equal(maze.canReach344, true);
+  assert.deepEqual(maze.source, {
+    instance: "The Venomous Abyss",
+    encounter: "The Coiled Altar",
+    encounterIndex: 2,
+  });
+  assert.equal(early.canReach344, false);
+  assert.equal(items.some((item) => item.name === "Quel'Danas Warblade"), true);
+  assert.equal(items.some((item) => item.name === "Side Blade"), true);
+  assert.equal(items.some((item) => item.name === "Overlook Cowl"), true);
+
+  const result = selectGearCandidates({
+    character: {
+      name: "Digikaz",
+      level: 90,
+      class: "Paladin",
+      activeSpec: "Retribution",
+      items: { mainHand: { itemId: 1, itemLevel: 331 } },
+    },
+    slot: "mainHand",
+    spec: { className: "Paladin", name: "Retribution", primaryStat: "Strength" },
+    catalog: items,
+  });
+  assert.deepEqual(result.candidates.map((candidate) => candidate.name), [
+    "Quel'Danas Warblade",
+    "Early Abyss Blade",
+    "Maze-roa, Warlord's Fury",
+  ]);
+  assert.deepEqual(
+    result.candidates.find((candidate) => candidate.name === "Maze-roa, Warlord's Fury").levelOptions,
+    [331, 334, 344],
+  );
+  assert.deepEqual(
+    result.candidates.find((candidate) => candidate.name === "Early Abyss Blade").levelOptions,
+    [331, 334],
+  );
+  assert.equal(result.candidates.some((candidate) => candidate.name === "Side Blade"), false);
+});
+
+test("a tier that already lists the season raid does not load a second copy", async () => {
+  const calls = [];
+  const fetchData = async (path) => {
+    calls.push(path);
+    if (path === "/data/wow/journal-expansion/index") {
+      return { tiers: [{ id: 70, name: "Current Season" }] };
+    }
+    if (path === "/data/wow/journal-expansion/70") {
+      return {
+        id: 70,
+        name: "Current Season",
+        raids: [{ id: 40, name: "The Venomous Abyss" }],
+        dungeons: [],
+      };
+    }
+    if (path === "/data/wow/journal-instance/index") {
+      return {
+        instances: [
+          { id: 40, name: "The Venomous Abyss" },
+          { id: 999, name: "The Venomous Abyss" },
+          { id: 77, name: "Maze Overlook" },
+        ],
+      };
+    }
+    if (path === "/data/wow/mythic-keystone/season/index") return { current_season: { id: 16 } };
+    if (path === "/data/wow/mythic-keystone/season/16") return { dungeons: [{ id: 4 }] };
+    if (path === "/data/wow/mythic-keystone/dungeon/4") return { name: "Maze Overlook" };
+    if (path === "/data/wow/journal-instance/40") {
+      return { name: "The Venomous Abyss", encounters: [{ id: 401 }, { id: 402 }] };
+    }
+    if (path === "/data/wow/journal-instance/77") return { name: "Maze Overlook", encounters: [] };
+    if (path === "/data/wow/journal-encounter/401") return { name: "Chimaerus", items: [] };
+    if (path === "/data/wow/journal-encounter/402") {
+      return { name: "The Coiled Altar", items: [{ item: { id: 4001 } }] };
+    }
+    if (path === "/data/wow/item/4001") return weapon(4001, "Maze-roa, Warlord's Fury");
+    throw new Error(`unexpected ${path}`);
+  };
+
+  const items = await loadGearCatalog("us", {
+    fetchData,
+    fetchIcon: async () => null,
+  });
+  assert.equal(calls.filter((path) => path === "/data/wow/journal-instance/index").length, 1);
+  assert.equal(calls.includes("/data/wow/journal-instance/999"), false);
+  assert.equal(calls.filter((path) => path === "/data/wow/journal-instance/40").length, 1);
+  assert.equal(items.find((item) => item.name === "Maze-roa, Warlord's Fury").canReach344, true);
+});
+
+function mainHandWeapon(id, name, iconUrl) {
+  return {
+    id,
+    name,
+    iconUrl,
+    inventoryType: "TWOHWEAPON",
+    itemClass: "Weapon",
+    itemSubclass: "Sword",
+    quality: "epic",
+    primaryStats: ["Strength"],
+    canReach344: true,
+    source: { instance: "The Venomous Abyss", encounter: "The Coiled Altar", encounterIndex: 2 },
+    stats: [],
+    armor: null,
+    spells: [],
+  };
+}
+
+test("gear swap backfills missing candidate icons onto the cached catalog items", async () => {
+  const soulcleaver = mainHandWeapon(1, "Devouring Vanguard's Soulcleaver", null);
+  const bellamy = mainHandWeapon(2, "Bellamy's Final Judgement", null);
+  const blossombarb = mainHandWeapon(3, "Beastly Blossombarb", "https://icons.example/blossombarb.jpg");
+  const catalog = [soulcleaver, bellamy, blossombarb];
+  const selected = selectGearCandidates({
+    character: {
+      level: 90,
+      class: "Paladin",
+      activeSpec: "Retribution",
+      items: { mainHand: { itemId: 9, itemLevel: 331 } },
+    },
+    slot: "mainHand",
+    spec: { className: "Paladin", name: "Retribution", primaryStat: "Strength" },
+    catalog,
+  });
+  const fetched = [];
+  await backfillCandidateIcons(catalog, selected.candidates, async (itemId) => {
+    fetched.push(itemId);
+    if (itemId === 2) throw new Error("blizzard 429");
+    if (itemId === 1) return "https://icons.example/soulcleaver.jpg";
+    return null;
+  });
+
+  const byId = new Map(selected.candidates.map((candidate) => [candidate.itemId, candidate]));
+  assert.deepEqual(fetched.sort((left, right) => left - right), [1, 2]);
+  assert.equal(byId.get(1).iconUrl, "https://icons.example/soulcleaver.jpg");
+  assert.equal(soulcleaver.iconUrl, "https://icons.example/soulcleaver.jpg");
+  assert.equal(byId.get(2).iconUrl, null);
+  assert.equal(bellamy.iconUrl, null);
+  assert.equal(byId.get(3).iconUrl, "https://icons.example/blossombarb.jpg");
+  assert.equal(blossombarb.iconUrl, "https://icons.example/blossombarb.jpg");
+});
+
+test("icon backfill keeps at most six icon requests in flight", async () => {
+  let active = 0;
+  let maxActive = 0;
+  const catalog = [];
+  const candidates = [];
+  for (let id = 1; id <= 12; id += 1) {
+    catalog.push({ id, iconUrl: null });
+    candidates.push({ itemId: id, iconUrl: null });
+  }
+  await backfillCandidateIcons(catalog, candidates, async (itemId) => {
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    active -= 1;
+    return `https://icons.example/${itemId}.jpg`;
+  });
+  assert.equal(maxActive, 6);
+  assert.equal(catalog.every((item) => item.iconUrl === `https://icons.example/${item.id}.jpg`), true);
+  assert.equal(candidates.every((candidate) => candidate.iconUrl === `https://icons.example/${candidate.itemId}.jpg`), true);
 });

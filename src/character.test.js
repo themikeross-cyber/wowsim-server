@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildCharacter, foreverSlug, validateCharacterQuery } from "./character.js";
+import { BlizzardFailure, buildCharacter, fetchItemIcon, foreverSlug, validateCharacterQuery } from "./character.js";
 
 const midnight = { region: "us", game: "midnight", name: "Thrall" };
 
@@ -263,4 +263,161 @@ test("forever stats keep classic crit and ignore retail haste fields", () => {
   assert.equal(forever.stats.crit, 24.3);
   assert.equal(forever.stats.haste, undefined);
   assert.equal(forever.stats.mastery, undefined);
+});
+
+function iconResponse(status, body, headers) {
+  return new Response(body == null ? null : JSON.stringify(body), { status, headers });
+}
+
+function iconAsset(url) {
+  return iconResponse(200, {
+    assets: [{ key: "icon", value: url }],
+  }, { "Content-Type": "application/json" });
+}
+
+test("fetchItemIcon retries 429 and 5xx with Retry-After or a short backoff", async () => {
+  const retries = [];
+  let attempt = 0;
+  const url = await fetchItemIcon("us", "static-us", 42, "token", {
+    fetchImpl: async (resource, options) => {
+      attempt += 1;
+      retries.push(String(resource));
+      assert.equal(options.headers.Authorization, "Bearer token");
+      if (attempt === 1) return iconResponse(429, null, { "Retry-After": "1" });
+      if (attempt === 2) return iconResponse(503, null);
+      return iconAsset("https://render.example/icons/56/inv_sword.jpg");
+    },
+    sleep: async (ms) => {
+      retries.push(ms);
+    },
+  });
+  assert.equal(url, "https://render.example/icons/56/inv_sword.jpg");
+  assert.equal(retries.filter((entry) => entry === 1000).length, 1);
+  assert.equal(retries.filter((entry) => entry === 400).length, 1);
+  assert.equal(retries.filter((entry) => String(entry).includes("/data/wow/media/item/42")).length, 3);
+
+  const capped = [];
+  let cappedAttempt = 0;
+  const cappedUrl = await fetchItemIcon("us", "static-us", 43, "token", {
+    fetchImpl: async () => {
+      cappedAttempt += 1;
+      if (cappedAttempt === 1) {
+        return iconResponse(429, null, {
+          "Retry-After": new Date(Date.now() + 5000).toUTCString(),
+        });
+      }
+      if (cappedAttempt === 2) return iconResponse(500, null, { "Retry-After": "30" });
+      return iconAsset("https://render.example/icons/56/inv_axe.jpg");
+    },
+    sleep: async (ms) => {
+      capped.push(ms);
+    },
+  });
+  assert.equal(cappedUrl, "https://render.example/icons/56/inv_axe.jpg");
+  assert.deepEqual(capped, [2000, 2000]);
+
+  const past = [];
+  let pastAttempt = 0;
+  const pastUrl = await fetchItemIcon("us", "static-us", 44, "token", {
+    fetchImpl: async () => {
+      pastAttempt += 1;
+      if (pastAttempt === 1) {
+        return iconResponse(429, null, {
+          "Retry-After": new Date(Date.now() - 10000).toUTCString(),
+        });
+      }
+      return iconAsset("https://render.example/icons/56/inv_mace.jpg");
+    },
+    sleep: async (ms) => {
+      past.push(ms);
+    },
+  });
+  assert.equal(pastUrl, "https://render.example/icons/56/inv_mace.jpg");
+  assert.deepEqual(past, [0]);
+
+  const plainSleeps = [];
+  let plainAttempt = 0;
+  const plainUrl = await fetchItemIcon("us", "static-us", 45, "token", {
+    fetchImpl: async () => {
+      plainAttempt += 1;
+      if (plainAttempt === 1) return iconResponse(500, null);
+      return iconAsset("https://render.example/icons/56/inv_staff.jpg");
+    },
+    sleep: async (ms) => {
+      plainSleeps.push(ms);
+    },
+  });
+  assert.equal(plainUrl, "https://render.example/icons/56/inv_staff.jpg");
+  assert.deepEqual(plainSleeps, [200]);
+});
+
+test("fetchItemIcon gives up after two retries and does not retry other failures", async () => {
+  const sleeps = [];
+  let calls = 0;
+  const missed = await fetchItemIcon("us", "static-us", 50, "token", {
+    fetchImpl: async () => {
+      calls += 1;
+      return iconResponse(429, null, { "Retry-After": "30" });
+    },
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
+  });
+  assert.equal(missed, null);
+  assert.equal(calls, 3);
+  assert.deepEqual(sleeps, [2000, 2000]);
+
+  let missingCalls = 0;
+  const missing = await fetchItemIcon("us", "static-us", 51, "token", {
+    fetchImpl: async () => {
+      missingCalls += 1;
+      return iconResponse(404, null);
+    },
+    sleep: async () => {
+      throw new Error("should not retry a missing icon");
+    },
+  });
+  assert.equal(missing, null);
+  assert.equal(missingCalls, 1);
+
+  let resetCalls = 0;
+  const reset = await fetchItemIcon("us", "static-us", 52, "token", {
+    fetchImpl: async () => {
+      resetCalls += 1;
+      throw new Error("socket reset");
+    },
+    sleep: async () => {
+      throw new Error("should not retry a network error");
+    },
+  });
+  assert.equal(reset, null);
+  assert.equal(resetCalls, 1);
+
+  let unauthorizedCalls = 0;
+  await assert.rejects(
+    () => fetchItemIcon("us", "static-us", 53, "token", {
+      fetchImpl: async () => {
+        unauthorizedCalls += 1;
+        return iconResponse(401, null);
+      },
+      sleep: async () => {
+        throw new Error("should not retry an unauthorized icon");
+      },
+    }),
+    (error) => error instanceof BlizzardFailure && error.unauthorized === true,
+  );
+  assert.equal(unauthorizedCalls, 1);
+
+  let brokenCalls = 0;
+  const broken = await fetchItemIcon("us", "static-us", 54, "token", {
+    fetchImpl: async () => {
+      brokenCalls += 1;
+      return new Response("not-json", { status: 200, headers: { "Content-Type": "application/json" } });
+    },
+    sleep: async () => {
+      throw new Error("should not retry a bad payload");
+    },
+  });
+  assert.equal(broken, null);
+  assert.equal(brokenCalls, 1);
 });
