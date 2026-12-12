@@ -189,7 +189,73 @@ test("a catalog with no usable items throws BlizzardFailure", async () => {
       }),
       { name: "BlizzardFailure" },
     );
-    assert.deepEqual(warnings, [{ event: "gear_catalog_partial", details: { failedInstances: 1 } }]);
+    assert.deepEqual(warnings, [
+      { event: "gear_catalog_partial", details: { failedInstances: 1 } },
+      {
+        event: "gear_catalog_failed",
+        details: { stage: "items", tierCount: 1, instanceCount: 1, uniqueItemCount: 0 },
+      },
+    ]);
+  } finally {
+    log.warn = original;
+  }
+});
+
+test("an empty expansion journal falls back to the newest instances", async () => {
+  const calls = [];
+  const instances = Array.from({ length: 13 }, (_, index) => ({ id: index + 1, name: `Instance ${index + 1}` }));
+  const fetchData = async (path) => {
+    calls.push(path);
+    if (path === "/data/wow/journal-expansion/index") return { tiers: [] };
+    if (path === "/data/wow/journal-instance/index") return { instances };
+    if (path === "/data/wow/journal-instance/13") {
+      return {
+        name: "Newest",
+        category: { type: "RAID" },
+        encounters: [{ id: 90 }, { id: 91 }, { id: 92 }],
+      };
+    }
+    if (path.startsWith("/data/wow/journal-instance/")) return { name: "Older", encounters: [] };
+    if (path === "/data/wow/journal-encounter/90") return { name: "First", items: [{ item: { id: 300 } }] };
+    if (path === "/data/wow/journal-encounter/91") return { name: "Middle", items: [] };
+    if (path === "/data/wow/journal-encounter/92") return { name: "Last", items: [{ item: { id: 301 } }] };
+    if (path === "/data/wow/item/300") return equippable(300, "First Helm");
+    if (path === "/data/wow/item/301") return equippable(301, "Last Helm");
+    throw new Error(`unexpected ${path}`);
+  };
+  const items = await loadGearCatalog("us", {
+    fetchData,
+    fetchIcon: async () => "https://icons.example/item.jpg",
+  });
+  assert.deepEqual(items.map((item) => [item.id, item.canReach344]).sort((left, right) => left[0] - right[0]), [
+    [300, false],
+    [301, true],
+  ]);
+  assert.equal(calls.includes("/data/wow/journal-instance/index"), true);
+  assert.equal(calls.includes("/data/wow/journal-instance/1"), false);
+  assert.equal(calls.includes("/data/wow/journal-instance/13"), true);
+});
+
+test("a journal with no tiers and no instances logs gear_catalog_failed", async () => {
+  const warnings = [];
+  const original = log.warn;
+  log.warn = (event, details) => warnings.push({ event, details });
+  try {
+    await assert.rejects(
+      () => loadGearCatalog("us", {
+        fetchData: async (path) => {
+          if (path === "/data/wow/journal-expansion/index") return {};
+          if (path === "/data/wow/journal-instance/index") return { instances: [] };
+          throw new Error(`unexpected ${path}`);
+        },
+        fetchIcon: async () => null,
+      }),
+      { name: "BlizzardFailure" },
+    );
+    assert.deepEqual(warnings, [{
+      event: "gear_catalog_failed",
+      details: { stage: "tiers", tierCount: 0, instanceCount: 0, uniqueItemCount: 0 },
+    }]);
   } finally {
     log.warn = original;
   }

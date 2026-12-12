@@ -492,15 +492,17 @@ app.get("/api/items/candidates", async (req, res) => {
   const rawGame = typeof req.query.game === "string" ? req.query.game.trim().toLowerCase() : "";
   const game = rawGame || "midnight";
 
-  function finish(status, payload) {
+  function finish(status, payload, reason) {
     const candidateCount = Array.isArray(payload?.candidates) ? payload.candidates.length : 0;
-    log.info("items_candidates_request", {
+    const details = {
       route: "/api/items/candidates",
       region: isRegion(region) ? region : null,
       status,
       ms: Math.round(Date.now() - started),
       candidateCount,
-    });
+    };
+    if (status === 502) details.reason = reason;
+    log.info("items_candidates_request", details);
     res.status(status).json(payload);
   }
 
@@ -536,6 +538,7 @@ app.get("/api/items/candidates", async (req, res) => {
     if (!spec) throw new BlizzardFailure();
     finish(200, selectGearCandidates({ character, catalog, slot, spec }));
   } catch (error) {
+    const reason = error?.message || error?.name;
     if (error instanceof ForeverUnavailable) {
       finish(501, { error: "Forever character lookup isn't available yet" });
       return;
@@ -544,11 +547,7 @@ app.get("/api/items/candidates", async (req, res) => {
       finish(404, { error: "Character not found" });
       return;
     }
-    if (error instanceof BlizzardFailure) {
-      finish(502, { error: "Blizzard request failed" });
-      return;
-    }
-    finish(502, { error: "Blizzard request failed" });
+    finish(502, { error: "Blizzard request failed" }, reason);
   }
 });
 

@@ -10,7 +10,7 @@ import {
 } from "./foreverGear.js";
 import { canReachRaidBonus, fetchCurrentDungeonNames, levelOptions } from "./season.js";
 import { simcRoleFor } from "./simcProfile.js";
-import { specsMissingFromWeaponTable } from "./specs.js";
+import { fetchSpecializations, findSpecialization, specsMissingFromWeaponTable } from "./specs.js";
 
 const optionsFrom280 = [
   279, 280, 282, 285, 289, 292, 295, 298, 302, 305, 308, 311, 315, 318, 321, 324, 328, 331, 334,
@@ -274,6 +274,16 @@ const blizzardSpecs = [
   ["Warrior", "Fury"],
   ["Warrior", "Protection"],
 ].map(([className, name]) => ({ className, name }));
+
+test("specializations use the local primary stat table", async () => {
+  const specs = await fetchSpecializations("us");
+  assert.equal(specs.length, blizzardSpecs.length);
+  assert.equal(specs.every((spec) => ["Strength", "Agility", "Intellect"].includes(spec.primaryStat)), true);
+  assert.equal(findSpecialization(specs, "Demon Hunter", "Devourer").primaryStat, "Intellect");
+  assert.equal(findSpecialization(specs, "Evoker", "Augmentation").primaryStat, "Intellect");
+  assert.equal(findSpecialization(specs, "Shaman", "Enhancement").primaryStat, "Agility");
+  assert.equal(findSpecialization(specs, "Paladin", "Protection").primaryStat, "Strength");
+});
 
 test("weapon usability and simc roles cover every spec", () => {
   assert.equal(blizzardSpecs.length, 40);

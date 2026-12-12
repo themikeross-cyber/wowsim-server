@@ -4,6 +4,7 @@ import { canReachRaidBonus, normalizeInstanceName } from "./season.js";
 
 const catalogTtlMs = 24 * 60 * 60 * 1000;
 const catalogFetchLimit = 12;
+const fallbackInstanceCount = 12;
 const catalogCache = new Map();
 const catalogRequests = new Map();
 
@@ -101,6 +102,46 @@ export function matchJournalInstances(names, instances) {
 function tierId(tier) {
   const id = finiteNumber(tier?.id);
   return id == null ? null : Math.round(id);
+}
+
+function journalTiers(index) {
+  if (!index || typeof index !== "object") return [];
+  const raw = index.tiers ?? index.journal_tiers ?? index.expansions;
+  return Array.isArray(raw) ? raw.filter((tier) => tier && typeof tier === "object") : [];
+}
+
+function journalInstanceEntries(index) {
+  if (!index || typeof index !== "object") return [];
+  const raw = index.instances ?? index.journal_instances;
+  return Array.isArray(raw) ? raw : [];
+}
+
+function highestJournalInstances(index) {
+  const ranked = [];
+  const seen = new Set();
+  for (const entry of journalInstanceEntries(index)) {
+    const id = finiteNumber(entry?.id);
+    if (id == null || seen.has(id)) continue;
+    seen.add(id);
+    const category = text(entry?.category?.type).toUpperCase();
+    ranked.push({
+      id: Math.round(id),
+      name: text(entry?.name),
+      isRaid: category === "RAID" || entry?.isRaid === true,
+    });
+  }
+  ranked.sort((left, right) => right.id - left.id);
+  return ranked.slice(0, fallbackInstanceCount);
+}
+
+function failCatalog(stage, tierCount, instanceCount, uniqueItemCount) {
+  log.warn("gear_catalog_failed", {
+    stage,
+    tierCount,
+    instanceCount,
+    uniqueItemCount,
+  });
+  throw new BlizzardFailure();
 }
 
 function isCurrentSeason(tier) {
@@ -249,6 +290,8 @@ async function loadInstance(instance, fetchData, namespace) {
   }
   if (!payload || !Array.isArray(payload.encounters)) return { failed: true, refs: [] };
   const instanceName = text(payload.name) || instance.name;
+  const category = text(payload.category?.type).toUpperCase();
+  const isRaid = instance.isRaid === true || category === "RAID";
   const groups = await Promise.all(payload.encounters.map(async (encounter, encounterIndex) => {
     try {
       return await loadEncounter(
@@ -256,7 +299,7 @@ async function loadInstance(instance, fetchData, namespace) {
         encounter,
         encounterIndex,
         payload.encounters.length,
-        instance.isRaid === true,
+        isRaid,
         fetchData,
         namespace,
       );
@@ -281,15 +324,28 @@ export async function loadGearCatalog(region, {
   let tiers = [];
   try {
     const index = await fetchData("/data/wow/journal-expansion/index", namespace);
-    tiers = Array.isArray(index?.tiers) ? index.tiers : [];
+    tiers = journalTiers(index);
   } catch {
     tiers = [];
   }
 
-  const tier = await resolveJournalTier(tiers, (entry) => (
-    fetchData(`/data/wow/journal-expansion/${tierId(entry)}`, namespace)
-  ));
-  const instances = tier ? listedInstances(tier) : [];
+  const tier = tiers.length > 0
+    ? await resolveJournalTier(tiers, (entry) => (
+      fetchData(`/data/wow/journal-expansion/${tierId(entry)}`, namespace)
+    ))
+    : null;
+  let instances = tier ? listedInstances(tier) : [];
+  if (instances.length === 0) {
+    try {
+      const index = await fetchData("/data/wow/journal-instance/index", namespace);
+      instances = highestJournalInstances(index);
+    } catch {
+      instances = [];
+    }
+  }
+  if (instances.length === 0) {
+    failCatalog(tiers.length === 0 ? "tiers" : "instances", tiers.length, 0, 0);
+  }
   const loaded = await Promise.all(instances.map((instance) => loadInstance(instance, fetchData, namespace)));
   const failedInstances = loaded.filter((result) => result.failed).length;
   if (failedInstances > 0) log.warn("gear_catalog_partial", { failedInstances });
@@ -313,7 +369,7 @@ export async function loadGearCatalog(region, {
     const item = toCatalogItem(payload, ref, iconUrl);
     if (item) items.push(item);
   }));
-  if (items.length === 0) throw new BlizzardFailure();
+  if (items.length === 0) failCatalog("items", tiers.length, instances.length, unique.length);
   return items;
 }
 

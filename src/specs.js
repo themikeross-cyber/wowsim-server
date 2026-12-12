@@ -1,9 +1,3 @@
-import { BlizzardFailure, fetchGameData } from "./character.js";
-
-const specTtlMs = 24 * 60 * 60 * 1000;
-const specCache = new Map();
-const specRequests = new Map();
-
 const oneHandMain = ["WEAPON", "WEAPONMAINHAND"];
 const oneHandOff = ["WEAPON", "WEAPONOFFHAND"];
 const twoHand = ["TWOHWEAPON"];
@@ -65,6 +59,49 @@ const weaponRules = {
   "Warrior|Protection": rule(oneHandMain, shield),
 };
 
+const primaryStats = {
+  "Death Knight|Blood": "Strength",
+  "Death Knight|Frost": "Strength",
+  "Death Knight|Unholy": "Strength",
+  "Demon Hunter|Havoc": "Agility",
+  "Demon Hunter|Vengeance": "Agility",
+  "Demon Hunter|Devourer": "Intellect",
+  "Druid|Balance": "Intellect",
+  "Druid|Feral": "Agility",
+  "Druid|Guardian": "Agility",
+  "Druid|Restoration": "Intellect",
+  "Evoker|Augmentation": "Intellect",
+  "Evoker|Devastation": "Intellect",
+  "Evoker|Preservation": "Intellect",
+  "Hunter|Beast Mastery": "Agility",
+  "Hunter|Marksmanship": "Agility",
+  "Hunter|Survival": "Agility",
+  "Mage|Arcane": "Intellect",
+  "Mage|Fire": "Intellect",
+  "Mage|Frost": "Intellect",
+  "Monk|Brewmaster": "Agility",
+  "Monk|Mistweaver": "Intellect",
+  "Monk|Windwalker": "Agility",
+  "Paladin|Holy": "Intellect",
+  "Paladin|Protection": "Strength",
+  "Paladin|Retribution": "Strength",
+  "Priest|Discipline": "Intellect",
+  "Priest|Holy": "Intellect",
+  "Priest|Shadow": "Intellect",
+  "Rogue|Assassination": "Agility",
+  "Rogue|Outlaw": "Agility",
+  "Rogue|Subtlety": "Agility",
+  "Shaman|Elemental": "Intellect",
+  "Shaman|Enhancement": "Agility",
+  "Shaman|Restoration": "Intellect",
+  "Warlock|Affliction": "Intellect",
+  "Warlock|Demonology": "Intellect",
+  "Warlock|Destruction": "Intellect",
+  "Warrior|Arms": "Strength",
+  "Warrior|Fury": "Strength",
+  "Warrior|Protection": "Strength",
+};
+
 export function weaponRule(className, specName) {
   return weaponRules[`${className}|${specName}`] ?? null;
 }
@@ -79,95 +116,20 @@ export function specsMissingFromWeaponTable(specializations) {
   return missing;
 }
 
-function finiteNumber(value) {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
+function localSpecializations() {
+  return Object.keys(weaponRules).map((key, index) => {
+    const divider = key.indexOf("|");
+    return {
+      id: index + 1,
+      className: key.slice(0, divider),
+      name: key.slice(divider + 1),
+      primaryStat: primaryStats[key],
+    };
+  });
 }
 
-function text(value) {
-  return typeof value === "string" && value.trim() ? value.trim() : "";
-}
-
-function createLimiter(limit) {
-  let active = 0;
-  const waiting = [];
-
-  function pump() {
-    while (active < limit && waiting.length > 0) {
-      const run = waiting.shift();
-      active += 1;
-      run();
-    }
-  }
-
-  return function limitRun(work) {
-    return new Promise((resolve, reject) => {
-      waiting.push(() => {
-        Promise.resolve()
-          .then(work)
-          .then(resolve, reject)
-          .finally(() => {
-            active -= 1;
-            pump();
-          });
-      });
-      pump();
-    });
-  };
-}
-
-function mapSpec(payload) {
-  const id = finiteNumber(payload?.id);
-  const name = text(payload?.name);
-  const className = text(payload?.playable_class?.name);
-  const primaryStat = text(payload?.primary_stat_type?.name);
-  if (id == null || !name || !className || !primaryStat) return null;
-  return { id: Math.round(id), name, className, primaryStat };
-}
-
-async function loadSpecializations(region) {
-  const limitRun = createLimiter(5);
-  const namespace = `static-${region}`;
-  const fetchData = (path) => limitRun(() => fetchGameData(region, path, namespace));
-  const index = await fetchData("/data/wow/playable-specialization/index");
-  const listed = index?.character_specializations;
-  if (!Array.isArray(listed) || listed.length === 0) throw new BlizzardFailure();
-
-  return Promise.all(listed.map(async (entry) => {
-    const id = finiteNumber(entry?.id);
-    if (id == null) throw new BlizzardFailure();
-    const payload = await fetchData(`/data/wow/playable-specialization/${Math.round(id)}`);
-    const spec = mapSpec(payload);
-    if (!spec) throw new BlizzardFailure();
-    return spec;
-  }));
-}
-
-function readSpecCache(region) {
-  const hit = specCache.get(region);
-  if (!hit) return null;
-  if (Date.now() >= hit.expiresAt) {
-    specCache.delete(region);
-    return null;
-  }
-  return hit.specs;
-}
-
-export async function fetchSpecializations(region) {
-  const cached = readSpecCache(region);
-  if (cached) return cached;
-  const existing = specRequests.get(region);
-  if (existing) return existing;
-
-  const request = loadSpecializations(region)
-    .then((specs) => {
-      specCache.set(region, { specs, expiresAt: Date.now() + specTtlMs });
-      return specs;
-    })
-    .finally(() => {
-      specRequests.delete(region);
-    });
-  specRequests.set(region, request);
-  return request;
+export async function fetchSpecializations() {
+  return localSpecializations();
 }
 
 export function findSpecialization(specializations, className, specName) {
