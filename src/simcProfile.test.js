@@ -95,9 +95,8 @@ test("Devourer is a ranged caster", () => {
 
 test("a gear swap replaces an equipped slot and fills an empty slot", () => {
   const replaced = buildSimcProfile(retPaladin(), { slot: "head", itemId: 999, itemLevel: 300 });
-  assert.match(replaced, /^head=,id=999,ilevel=300$/m);
+  assert.match(replaced, /^head=,id=999,ilevel=300,enchant_id=7334$/m);
   assert.equal(replaced.includes("bonus_id=6652/10390/10255"), false);
-  assert.equal(replaced.includes("enchant_id=7334"), false);
   assert.match(replaced, /^neck=,id=250247,gem_id=213743\/213455$/m);
   assert.match(replaced, /^waist=,id=244595,bonus_id=12247\/12246,crafted_stats=49\/36$/m);
 
@@ -112,10 +111,23 @@ test("a gear swap replaces an equipped slot and fills an empty slot", () => {
     { slot: "hands", itemId: 8, itemLevel: 10 },
     { slot: "head", itemId: 999, itemLevel: 300 },
   ]);
-  assert.match(many, /^head=,id=999,ilevel=300$/m);
+  assert.match(many, /^head=,id=999,ilevel=300,enchant_id=7334$/m);
   assert.match(many, /^hands=,id=8,ilevel=10$/m);
   assert.match(many, /^neck=,id=250247,gem_id=213743\/213455$/m);
   assert.equal(many.includes("bonus_id=6652/10390/10255"), false);
+});
+
+test("a gear swap carries enchants and gems, and an enchant id can replace or clear them", () => {
+  const ring = buildSimcProfile(retPaladin(), { slot: "ring1", itemId: 50, itemLevel: 280 });
+  assert.match(ring, /^finger1=,id=50,ilevel=280,enchant_id=7995,gem_id=213470$/m);
+
+  const sameWeapon = buildSimcProfile(retPaladin(), { slot: "mainHand", itemId: 259951, enchantId: 8689 });
+  assert.match(sameWeapon, /^main_hand=,id=259951,enchant_id=8689$/m);
+  assert.equal(sameWeapon.includes("enchant_id=7409"), false);
+
+  const cleared = buildSimcProfile(retPaladin(), { slot: "head", itemId: 999, enchantId: null });
+  assert.match(cleared, /^head=,id=999$/m);
+  assert.match(cleared, /^chest=,id=249982,bonus_id=40\/12239,enchant_id=7364$/m);
 });
 
 test("rejects Forever characters", () => {

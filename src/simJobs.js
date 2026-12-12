@@ -81,7 +81,11 @@ export function simSwapKey(swaps) {
   if (list.length === 0) return "baseline";
   return [...list]
     .sort((left, right) => String(left.slot).localeCompare(String(right.slot), "en"))
-    .map((swap) => `${swap.slot}:${swap.itemId}:${swap.itemLevel ?? ""}`)
+    .map((swap) => {
+      const level = `${swap.slot}:${swap.itemId}:${swap.itemLevel ?? ""}`;
+      if (!Object.hasOwn(swap, "enchantId") || swap.enchantId === undefined) return level;
+      return `${level}:${swap.enchantId == null ? "none" : swap.enchantId}`;
+    })
     .join(",");
 }
 
@@ -95,11 +99,19 @@ export function normalizeSimSwap(swap, game) {
   const slot = typeof swap.slot === "string" ? swap.slot.trim() : "";
   if (!isItemSlot(slot, game)) return { error: "Invalid swap slot" };
   if (!Number.isInteger(swap.itemId) || swap.itemId <= 0) return { error: "Invalid swap item" };
-  if (swap.itemLevel == null) return { swap: { slot, itemId: swap.itemId } };
+  const enchant = {};
+  if (Object.hasOwn(swap, "enchantId") && swap.enchantId !== undefined) {
+    if (swap.enchantId === null) enchant.enchantId = null;
+    else if (!Number.isInteger(swap.enchantId) || swap.enchantId <= 0) return { error: "Invalid swap enchant" };
+    else enchant.enchantId = swap.enchantId;
+  }
+  const normalized = { slot, itemId: swap.itemId, ...enchant };
+  if (swap.itemLevel == null) return { swap: normalized };
   if (!Number.isInteger(swap.itemLevel) || swap.itemLevel < 1 || swap.itemLevel > 1000) {
     return { error: "Invalid swap item level" };
   }
-  return { swap: { slot, itemId: swap.itemId, itemLevel: swap.itemLevel } };
+  normalized.itemLevel = swap.itemLevel;
+  return { swap: normalized };
 }
 
 export function normalizeSimSwaps(swaps, game) {

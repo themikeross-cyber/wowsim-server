@@ -1,3 +1,4 @@
+import { listEnchantsForSlot } from "./enchants.js";
 import { levelOptions } from "./season.js";
 import { weaponRule } from "./specs.js";
 
@@ -138,6 +139,7 @@ export function selectGearCandidates({ character, slot, catalog = [], spec = nul
       slot,
       game: "midnight",
       candidates: [],
+      enchants: listEnchantsForSlot("midnight", slot),
       message: level90Message,
     };
   }
@@ -190,5 +192,6 @@ export function selectGearCandidates({ character, slot, catalog = [], spec = nul
     game: "midnight",
     equipped: { itemId: equippedItemId, itemLevel: equippedLevel },
     candidates,
+    enchants: listEnchantsForSlot("midnight", slot),
   };
 }

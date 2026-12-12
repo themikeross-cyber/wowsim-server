@@ -107,7 +107,7 @@ test("a gear swap replaces one Forever slot and fills an empty slot", () => {
   };
   const replaced = buildForeverRequest(character, { slot: "mainHand", itemId: 999 });
   const replacedPlayer = replaced.request.raid.parties[0].players[0];
-  assert.deepEqual(replacedPlayer.equipment.items[14], { id: 999 });
+  assert.deepEqual(replacedPlayer.equipment.items[14], { id: 999, enchant: 123 });
   assert.deepEqual(replacedPlayer.equipment.items[0], { id: 5, enchant: 9 });
   assert.equal(replacedPlayer.talentsString, "--05");
 
@@ -122,10 +122,15 @@ test("a gear swap replaces one Forever slot and fills an empty slot", () => {
     { slot: "mainHand", itemId: 999 },
   ]);
   const manyItems = many.request.raid.parties[0].players[0].equipment.items;
-  assert.deepEqual(manyItems[14], { id: 999 });
+  assert.deepEqual(manyItems[14], { id: 999, enchant: 123 });
   assert.deepEqual(manyItems[15], { id: 77 });
   assert.deepEqual(manyItems[0], { id: 5, enchant: 9 });
   assert.equal(many.request.raid.parties[0].players[0].talentsString, "--05");
+
+  const override = buildForeverRequest(character, { slot: "mainHand", itemId: 18837, enchantId: 1900 });
+  assert.deepEqual(override.request.raid.parties[0].players[0].equipment.items[14], { id: 18837, enchant: 1900 });
+  const cleared = buildForeverRequest(character, { slot: "mainHand", itemId: 999, enchantId: null });
+  assert.deepEqual(cleared.request.raid.parties[0].players[0].equipment.items[14], { id: 999 });
 });
 
 test("progress lines and the wowsims result parse into dps, error, breakdown, and seconds oom", () => {

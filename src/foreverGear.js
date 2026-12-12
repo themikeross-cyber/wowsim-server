@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { listEnchantsForSlot } from "./enchants.js";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -248,7 +249,7 @@ export function selectForeverCandidates({ character, slot, catalog = null }) {
     requiredLevel: equippedField(character, slot, "requiredLevel"),
   };
   if (level == null) {
-    return { slot, game: "forever", equipped, candidates: [] };
+    return { slot, game: "forever", equipped, candidates: [], enchants: listEnchantsForSlot("forever", slot) };
   }
 
   const context = { className, specName: character?.activeSpec ?? "", level };
@@ -285,5 +286,6 @@ export function selectForeverCandidates({ character, slot, catalog = null }) {
     game: "forever",
     equipped,
     candidates: candidates.map(({ rank, ...candidate }) => candidate),
+    enchants: listEnchantsForSlot("forever", slot),
   };
 }

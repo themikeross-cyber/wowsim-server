@@ -34,6 +34,7 @@ import { authNoStore, authOriginGuard, securityHeaders, setRetryAfter } from "./
 import { BlizzardFailure, CharacterNotFound, ForeverUnavailable, fetchCharacter, fetchRealms, isRegion, validateCharacterQuery } from "./character.js";
 import { fetchGearCatalog } from "./gearCatalog.js";
 import { handleItemPreview } from "./itemPreview.js";
+import { readEnchantQuery } from "./enchants.js";
 import { isItemSlot, selectGearCandidates } from "./gearCandidates.js";
 import { selectForeverCandidates } from "./foreverGear.js";
 import { fetchSpecializations, findSpecialization } from "./specs.js";
@@ -554,6 +555,15 @@ app.get("/api/items/candidates", async (req, res) => {
 
 app.get("/api/items/preview", (req, res) => {
   handleItemPreview(req, res);
+});
+
+app.get("/api/enchants", (req, res) => {
+  const result = readEnchantQuery(req.query, isItemSlot);
+  log.info("enchants_request", {
+    route: "/api/enchants",
+    status: result.status,
+  });
+  res.status(result.status).json(result.body);
 });
 
 app.get("/api/sim/profile", async (req, res) => {

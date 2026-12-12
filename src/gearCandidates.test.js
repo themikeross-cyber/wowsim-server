@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { matchJournalInstances } from "./gearCatalog.js";
+import { listEnchantsForSlot } from "./enchants.js";
 import { selectGearCandidates } from "./gearCandidates.js";
 import {
   canEquipForeverItem,
@@ -489,6 +490,7 @@ test("below level 90 returns an empty candidate list", () => {
     slot: "chest",
     game: "midnight",
     candidates: [],
+    enchants: listEnchantsForSlot("midnight", "chest"),
     message: "Gear swap is available for level 90 characters",
   });
 });

@@ -241,7 +241,16 @@ export function mapEquipment(items, swaps = null) {
   const replacements = new Map(swapEntries(swaps).map((swap) => [swap.slot, swap]));
   return equipmentSlots.map((slot) => {
     const swap = replacements.get(slot);
-    if (swap) return { id: swap.itemId };
+    if (swap) {
+      const equipped = { id: swap.itemId };
+      if (Object.hasOwn(swap, "enchantId") && swap.enchantId !== undefined) {
+        if (Number.isInteger(swap.enchantId) && swap.enchantId > 0) equipped.enchant = swap.enchantId;
+        return equipped;
+      }
+      const carried = equipmentItem(items?.[slot]).enchant;
+      if (carried != null) equipped.enchant = carried;
+      return equipped;
+    }
     return equipmentItem(items?.[slot]);
   });
 }

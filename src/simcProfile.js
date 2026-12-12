@@ -104,9 +104,27 @@ function itemLine(slot, item) {
   return parts.join(",");
 }
 
-function swappedItemLine(slot, swap) {
+function positiveIds(values) {
+  if (!Array.isArray(values)) return [];
+  return values.filter((id) => Number.isInteger(id) && id > 0);
+}
+
+function carriedEnchantId(swap, equipped) {
+  if (Object.hasOwn(swap, "enchantId") && swap.enchantId !== undefined) {
+    return Number.isInteger(swap.enchantId) && swap.enchantId > 0 ? swap.enchantId : null;
+  }
+  return positiveIds(equipped?.enchantIds)[0] ?? null;
+}
+
+function swappedItemLine(slot, swap, equipped) {
   const parts = [`${slot}=`, `id=${swap.itemId}`];
   if (swap.itemLevel != null) parts.push(`ilevel=${swap.itemLevel}`);
+  const enchantId = carriedEnchantId(swap, equipped);
+  if (enchantId != null) parts.push(`enchant_id=${enchantId}`);
+  if (!Object.hasOwn(swap, "enchantId") || swap.enchantId === undefined) {
+    const gems = positiveIds(equipped?.gemIds);
+    if (gems.length > 0) parts.push(`gem_id=${gems.join("/")}`);
+  }
   return parts.join(",");
 }
 
@@ -141,7 +159,7 @@ export function buildSimcProfile(character, swaps = null) {
   for (const [key, slot] of slots) {
     const swap = replacements.get(key);
     if (swap) {
-      lines.push(swappedItemLine(slot, swap));
+      lines.push(swappedItemLine(slot, swap, character.items?.[key]));
       continue;
     }
     const item = character.items?.[key];

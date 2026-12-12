@@ -182,6 +182,10 @@ test("baseline and swapped sims keep distinct cache keys", async () => {
   assert.notEqual(simSwapKey(null), simSwapKey(head));
   assert.notEqual(simSwapKey(head), simSwapKey({ ...head, itemLevel: 281 }));
   assert.notEqual(simSwapKey(head), simSwapKey(otherItem));
+  assert.equal(simSwapKey({ ...head, enchantId: 7334 }), "head:10:280:7334");
+  assert.equal(simSwapKey({ ...head, enchantId: null }), "head:10:280:none");
+  assert.notEqual(simSwapKey(head), simSwapKey({ ...head, enchantId: 7334 }));
+  assert.notEqual(simSwapKey({ ...head, enchantId: 7334 }), simSwapKey({ ...head, enchantId: 8689 }));
 
   const built = [];
   const jobs = createSimJobs({
@@ -284,6 +288,10 @@ test("POST /api/sim rejects a malformed swap", async () => {
       [simBody({ slot: "head", itemId: 5, itemLevel: 0 }), "Invalid swap item level"],
       [simBody({ slot: "head", itemId: 5, itemLevel: 1001 }), "Invalid swap item level"],
       [simBody({ slot: "head", itemId: 5, itemLevel: 2.5 }), "Invalid swap item level"],
+      [simBody({ slot: "head", itemId: 5, enchantId: 0 }), "Invalid swap enchant"],
+      [simBody({ slot: "head", itemId: 5, enchantId: -1 }), "Invalid swap enchant"],
+      [simBody({ slot: "head", itemId: 5, enchantId: 1.5 }), "Invalid swap enchant"],
+      [simBody({ slot: "head", itemId: 5, enchantId: "7334" }), "Invalid swap enchant"],
       [simBody("sword"), "Invalid swap"],
       [simBody([]), "Invalid swap"],
       [{ ...simBody(undefined), swaps: [{ slot: "head", itemId: 1 }, { slot: "head", itemId: 2 }] }, "Duplicate swap slot"],
@@ -311,6 +319,12 @@ test("POST /api/sim rejects a malformed swap", async () => {
     assert.deepEqual(explicitNull, { status: 202, json: { swaps: [] } });
     assert.deepEqual(withoutLevel, { status: 202, json: { swaps: [{ slot: "head", itemId: 5 }] } });
     assert.deepEqual(withLevel, { status: 202, json: { swaps: [{ slot: "head", itemId: 5, itemLevel: 1000 }] } });
+    const carried = await postSim(port, simBody({ slot: "mainHand", itemId: 259951 }));
+    const replacedEnchant = await postSim(port, simBody({ slot: "mainHand", itemId: 259951, enchantId: 8689 }));
+    const clearedEnchant = await postSim(port, simBody({ slot: "mainHand", itemId: 259951, enchantId: null }));
+    assert.deepEqual(carried, { status: 202, json: { swaps: [{ slot: "mainHand", itemId: 259951 }] } });
+    assert.deepEqual(replacedEnchant, { status: 202, json: { swaps: [{ slot: "mainHand", itemId: 259951, enchantId: 8689 }] } });
+    assert.deepEqual(clearedEnchant, { status: 202, json: { swaps: [{ slot: "mainHand", itemId: 259951, enchantId: null }] } });
     assert.deepEqual(ranged, { status: 202, json: { swaps: [{ slot: "ranged", itemId: 8 }] } });
     assert.deepEqual(many, {
       status: 202,
