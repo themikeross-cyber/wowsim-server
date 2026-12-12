@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer, request as httpRequest } from "node:http";
 import test from "node:test";
 import express from "express";
-import { askInstructions, handleAsk, retrieveAppChunks } from "./ask.js";
+import { askInstructions, buildKeywordQuery, handleAsk, retrieveAppChunks } from "./ask.js";
 import {
   characterContextLimits,
   formatCharacterBlock,
@@ -277,35 +277,167 @@ test("a character from the other game is not mixed into retrieval or the prompt"
   assert.equal(deps.calls.prompts[0].context.includes("Pyra"), false);
 });
 
-test("retrieveAppChunks embeds the retrieval text and keeps the game filter", async () => {
+function dbRow(source, section, chunkIndex, content, similarity) {
+  return {
+    source,
+    section,
+    chunk_index: chunkIndex,
+    content,
+    similarity,
+  };
+}
+
+function hybridPool(vectorRows, keywordRows) {
   const seen = [];
-  const rows = await retrieveAppChunks(
-    {
-      async query(sql, params) {
-        seen.push({ sql, params });
-        return {
-          rows: [{
-            source: chunk.source,
-            section: chunk.section,
-            chunk_index: chunk.chunkIndex,
-            content: chunk.content,
-            similarity: chunk.similarity,
-          }],
-        };
-      },
+  return {
+    seen,
+    async query(sql, params) {
+      seen.push({ sql, params });
+      const rows = /plainto_tsquery/.test(sql) ? keywordRows : vectorRows;
+      return { rows };
     },
-    "Which stat should I stack? Mage Fire Retail Midnight",
+  };
+}
+
+test("retrieveAppChunks embeds the enriched text and filters both queries by game", async () => {
+  const rawQuestion = "What pieces are in Jade Warlord's Dominion?";
+  const retrievalText = `${rawQuestion} Mage Fire Retail Midnight`;
+  const pool = hybridPool(
+    [dbRow(chunk.source, chunk.section, chunk.chunkIndex, chunk.content, 0.8)],
+    [],
+  );
+  const rows = await retrieveAppChunks(
+    pool,
+    retrievalText,
     "midnight",
     async (text) => {
-      seen.push({ embed: text });
+      pool.seen.push({ embed: text });
       return [0.25, 0.5];
     },
+    rawQuestion,
   );
 
-  assert.equal(seen[0].embed, "Which stat should I stack? Mage Fire Retail Midnight");
-  assert.match(seen[1].sql, /FROM app_corpus_chunks/);
-  assert.match(seen[1].sql, /game_version = \$2/);
-  assert.deepEqual(seen[1].params, ["[0.25,0.5]", "midnight"]);
+  assert.equal(pool.seen[0].embed, retrievalText);
+  assert.equal(pool.seen.filter((entry) => entry.sql).length, 2);
+  for (const entry of pool.seen.filter((item) => item.sql)) {
+    assert.match(entry.sql, /FROM app_corpus_chunks/);
+    assert.match(entry.sql, /game_version = \$2/);
+    assert.equal(entry.params[1], "midnight");
+  }
+  assert.match(pool.seen[1].sql, /LIMIT 12/);
+  assert.deepEqual(pool.seen[1].params, ["[0.25,0.5]", "midnight"]);
+  const keyword = buildKeywordQuery(rawQuestion);
+  assert.deepEqual(pool.seen[2].params, ["[0.25,0.5]", "midnight", keyword.text, keyword.like]);
+  assert.equal(keyword.text, "jade warlord dominion");
+  assert.equal(keyword.like, "%Jade Warlord's Dominion%");
+  assert.equal(/\bmage\b|\bfire\b|\bretail\b/i.test(keyword.text), false);
   assert.equal(rows[0].document, "fire-mage.md");
   assert.equal(rows[0].section, chunk.section);
+  assert.equal(rows[0].similarity, 0.8);
+});
+
+test("hybrid retrieval rescues exact set chunks and deduplicates shared rows", async () => {
+  const rawQuestion = "What pieces are in Jade Warlord's Dominion?";
+  const vectorRows = [
+    dbRow("retail-midnight/specs/fire-mage.md", "Stat Priority", 0, "Haste is strong.", 0.9),
+    dbRow("retail-midnight/specs/fire-mage.md", "Gear", 1, "Use a high item level trinket.", 0.8),
+    dbRow("retail-midnight/specs/fire-mage.md", "Other", 2, "Sim your character.", 0.7),
+  ];
+  const slots = [
+    ["head", 10],
+    ["shoulder", 11],
+    ["chest", 12],
+    ["hands", 13],
+  ].map(([slot, chunkIndex]) => dbRow(
+    "retail-midnight/items/jade-warlord.md",
+    `Jade Warlord's Dominion - ${slot}`,
+    chunkIndex,
+    `Jade Warlord's Dominion ${slot} piece.`,
+    0.4,
+  ));
+  const pool = hybridPool(vectorRows, [...slots, vectorRows[0]]);
+  const rows = await retrieveAppChunks(
+    pool,
+    `${rawQuestion} Mage Fire Retail Midnight`,
+    "forever",
+    async () => [0.1],
+    rawQuestion,
+  );
+
+  assert.equal(pool.seen[0].params[1], "forever");
+  assert.equal(pool.seen[1].params[1], "forever");
+  assert.equal(rows.length, 7);
+  assert.equal(rows.filter((row) => row.chunkIndex === 0).length, 1);
+  assert.equal(rows[0].chunkIndex, 0);
+  assert.equal(rows[0].similarity, 0.9);
+  for (const [, chunkIndex] of [["head", 10], ["shoulder", 11], ["chest", 12], ["hands", 13]]) {
+    assert.equal(rows.some((row) => row.chunkIndex === chunkIndex && row.section.includes("Jade Warlord's Dominion")), true);
+  }
+  assert.equal(new Set(rows.map((row) => `${row.source}\0${row.section}\0${row.chunkIndex}`)).size, rows.length);
+});
+
+test("hybrid retrieval keeps at most eight merged chunks", async () => {
+  const vectorRows = Array.from({ length: 12 }, (_row, index) => dbRow(
+    "retail-midnight/specs/fire-mage.md",
+    `Vector ${index}`,
+    index,
+    `Vector body ${index}`,
+    0.5,
+  ));
+  const keywordRows = Array.from({ length: 12 }, (_row, index) => dbRow(
+    "retail-midnight/items/jade-warlord.md",
+    `Keyword ${index}`,
+    index,
+    `Jade Warlord's Dominion slot ${index}`,
+    0.3,
+  ));
+  const pool = hybridPool(vectorRows, keywordRows);
+  const rows = await retrieveAppChunks(
+    pool,
+    "What pieces are in Jade Warlord's Dominion?",
+    "midnight",
+    async () => [0.2],
+  );
+
+  assert.equal(rows.length, 8);
+  assert.equal(rows.some((row) => row.section.startsWith("Keyword")), true);
+  assert.equal(rows.some((row) => row.section.startsWith("Vector")), true);
+});
+
+test("keyword search with no rows falls back to vector hits", async () => {
+  const vectorRows = [
+    dbRow(chunk.source, chunk.section, 1, "First vector chunk.", 0.7),
+    dbRow(chunk.source, chunk.section, 2, "Second vector chunk.", 0.6),
+  ];
+  const pool = hybridPool(vectorRows, []);
+  const rows = await retrieveAppChunks(
+    pool,
+    "What pieces are in Jade Warlord's Dominion?",
+    "midnight",
+    async () => [0.3],
+  );
+
+  assert.equal(pool.seen.filter((entry) => entry.sql).length, 2);
+  assert.deepEqual(rows.map((row) => row.chunkIndex), [1, 2]);
+  assert.deepEqual(rows.map((row) => row.similarity), [0.7, 0.6]);
+});
+
+test("a question with no searchable terms skips keyword search", async () => {
+  const pool = hybridPool(
+    [dbRow(chunk.source, chunk.section, chunk.chunkIndex, chunk.content, 0.55)],
+    [dbRow("retail-midnight/items/jade-warlord.md", "Should not be queried", 9, "Jade", 0.1)],
+  );
+  const rows = await retrieveAppChunks(
+    pool,
+    "what is the?",
+    "midnight",
+    async () => [0.4],
+    "what is the?",
+  );
+
+  assert.equal(buildKeywordQuery("what is the?"), null);
+  assert.equal(pool.seen.filter((entry) => entry.sql).length, 1);
+  assert.equal(/plainto_tsquery/.test(pool.seen[0].sql), false);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].chunkIndex, chunk.chunkIndex);
 });
