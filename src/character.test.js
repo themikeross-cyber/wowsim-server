@@ -190,3 +190,77 @@ test("forever specialization groups become trees, the active spec, and talent ra
   assert.equal(midnight.professions, undefined);
   assert.equal(midnight.items.ranged.itemId, 18837);
 });
+
+const digikazStatistics = {
+  health: 832540,
+  strength: { base: 620, effective: 2636 },
+  agility: { base: 217, effective: 217 },
+  intellect: { base: 620, effective: 644 },
+  stamina: { base: 4600, effective: 41627 },
+  melee_crit: { rating_bonus: 15.26087, value: 24.26087 },
+  spell_crit: { rating_bonus: 15.26087, value: 24.26087 },
+  ranged_crit: { rating_bonus: 15.26087, value: 24.26087 },
+  melee_haste: { rating_bonus: 26.931818, value: 104.3602 },
+  spell_haste: { rating_bonus: 26.931818, value: 26.93181 },
+  ranged_haste: { rating_bonus: 26.931818, value: 45.971584 },
+  mastery: { rating_bonus: 25.914131, value: 42.114132 },
+  versatility: 0,
+  versatility_damage_done_bonus: 0,
+};
+
+function characterWithStats(className, specName, statistics, game = "midnight") {
+  return buildCharacter(
+    {
+      name: "Digikaz",
+      level: 90,
+      character_class: { name: className },
+      active_spec: { name: specName },
+    },
+    { equipped_items: [] },
+    statistics,
+    { active_specialization: { name: specName }, specializations: [] },
+    {},
+    "Digikaz",
+    game,
+    "us",
+  );
+}
+
+test("midnight haste uses spell_haste instead of the inflated melee and ranged values", () => {
+  const paladin = characterWithStats("Paladin", "Retribution", digikazStatistics);
+  assert.deepEqual(paladin.stats.primary, { name: "Strength", value: 2636 });
+  assert.equal(paladin.stats.stamina, 41627);
+  assert.equal(paladin.stats.crit, 24.3);
+  assert.equal(paladin.stats.haste, 26.9);
+  assert.equal(paladin.stats.mastery, 42.1);
+  assert.equal(paladin.stats.versatility, 0);
+
+  const hunter = characterWithStats("Hunter", "Beast Mastery", digikazStatistics);
+  assert.equal(hunter.stats.haste, 26.9);
+  assert.equal(hunter.stats.crit, 24.3);
+
+  const mage = characterWithStats("Mage", "Fire", digikazStatistics);
+  assert.deepEqual(mage.stats.primary, { name: "Intellect", value: 644 });
+  assert.equal(mage.stats.haste, 26.9);
+  assert.equal(mage.stats.crit, 24.3);
+});
+
+test("midnight haste falls back to rating_bonus when spell_haste is missing", () => {
+  const statistics = {
+    melee_haste: { rating_bonus: 28, value: 104.4 },
+    ranged_haste: { rating_bonus: 28, value: 46 },
+    melee_crit: { rating_bonus: 15.3, value: 24.3 },
+  };
+  const paladin = characterWithStats("Paladin", "Retribution", statistics);
+  assert.equal(paladin.stats.haste, 28);
+  assert.equal(paladin.stats.crit, 24.3);
+});
+
+test("forever stats keep classic crit and ignore retail haste fields", () => {
+  const forever = characterWithStats("Paladin", "Retribution", digikazStatistics, "forever");
+  assert.equal(forever.stats.strength, 2636);
+  assert.equal(forever.stats.stamina, 41627);
+  assert.equal(forever.stats.crit, 24.3);
+  assert.equal(forever.stats.haste, undefined);
+  assert.equal(forever.stats.mastery, undefined);
+});

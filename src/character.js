@@ -143,6 +143,19 @@ function percentStat(stat) {
   return value == null ? null : round1(value);
 }
 
+function hastePercent(statistics) {
+  const spell = statistics?.spell_haste;
+  const sheet = finiteNumber(spell?.value) ?? finiteNumber(spell);
+  if (sheet != null) return round1(sheet);
+
+  const bonus = [spell, statistics?.melee_haste, statistics?.ranged_haste]
+    .map((stat) => finiteNumber(stat?.rating_bonus))
+    .find((value) => value != null);
+  if (bonus != null) return round1(bonus);
+
+  return percentStat(statistics?.melee_haste) ?? percentStat(statistics?.ranged_haste);
+}
+
 async function readJson(response) {
   try {
     return await response.json();
@@ -434,13 +447,8 @@ function statBlock(statistics, className, specName) {
     : className === "Hunter"
       ? statistics?.ranged_crit
       : statistics?.melee_crit;
-  const hasteSource = name === "Intellect"
-    ? statistics?.spell_haste
-    : className === "Hunter"
-      ? statistics?.ranged_haste
-      : statistics?.melee_haste;
   const crit = percentStat(critSource) ?? percentStat(statistics?.spell_crit) ?? percentStat(statistics?.melee_crit);
-  const haste = percentStat(hasteSource) ?? percentStat(statistics?.spell_haste) ?? percentStat(statistics?.melee_haste);
+  const haste = hastePercent(statistics);
   const mastery = percentStat(statistics?.mastery);
   const versatility = percentStat(statistics?.versatility_damage_done_bonus)
     ?? percentStat(statistics?.versatility);
