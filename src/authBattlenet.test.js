@@ -1,16 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { encryptToken } from "./auth.js";
 import {
   BattleNetExpiredError,
+  BattleNetFailure,
   buildAuthorizeUrl,
   clearBattlenetStateCookie,
   createBattlenetState,
   fetchBattleNetCharacters,
+  listUserCharacters,
   mapUserCharacters,
   parseBattlenetState,
   setBattlenetStateCookie,
   validateBattlenetState,
 } from "./authBattlenet.js";
+import { log } from "./logger.js";
 
 const STATE_MAX_AGE = String(10 * 60);
 
@@ -286,4 +290,185 @@ test("fetchBattleNetCharacters loads Midnight and Forever and treats Forever 404
     }),
     (error) => error instanceof BattleNetExpiredError,
   );
+});
+
+function worldResponse(url, statuses, bodies) {
+  const game = url.includes("namespace=profile-forever-") ? "forever" : "midnight";
+  return Promise.resolve(jsonResponse(statuses[game], bodies[game] ?? { wow_accounts: [] }));
+}
+
+function oneCharacter(name, level, className) {
+  return {
+    wow_accounts: [{
+      characters: [{
+        name,
+        level,
+        realm: { name: "Area 52", slug: "area-52" },
+        playable_class: { name: className },
+        faction: { name: "Horde" },
+      }],
+    }],
+  };
+}
+
+test("a missing Midnight profile still returns Forever characters", async () => {
+  const characters = await fetchBattleNetCharacters({
+    accessToken: "token",
+    region: "us",
+    fetchImpl: (url) => worldResponse(url, { midnight: 404, forever: 200 }, {
+      forever: oneCharacter("Zed", 60, "Mage"),
+    }),
+  });
+  assert.deepEqual(characters.map((character) => [character.name, character.game, character.level]), [
+    ["Zed", "forever", 60],
+  ]);
+});
+
+test("a missing Forever profile still returns Midnight characters", async () => {
+  const characters = await fetchBattleNetCharacters({
+    accessToken: "token",
+    region: "us",
+    fetchImpl: (url) => worldResponse(url, { midnight: 200, forever: 404 }, {
+      midnight: oneCharacter("Ana", 90, "Paladin"),
+    }),
+  });
+  assert.deepEqual(characters.map((character) => [character.name, character.game]), [
+    ["Ana", "midnight"],
+  ]);
+});
+
+test("both missing profiles return an empty character list", async () => {
+  const characters = await fetchBattleNetCharacters({
+    accessToken: "token",
+    region: "eu",
+    fetchImpl: (url) => worldResponse(url, { midnight: 404, forever: 404 }, {}),
+  });
+  assert.deepEqual(characters, []);
+});
+
+test("one failed world still returns the world that loaded", async () => {
+  const characters = await fetchBattleNetCharacters({
+    accessToken: "token",
+    region: "us",
+    fetchImpl: (url) => worldResponse(url, { midnight: 500, forever: 200 }, {
+      forever: oneCharacter("Zed", 60, "Mage"),
+    }),
+  });
+  assert.deepEqual(characters.map((character) => [character.name, character.game]), [
+    ["Zed", "forever"],
+  ]);
+});
+
+test("a non-200 non-404 world logs only the world and status", async () => {
+  const warnings = [];
+  const original = log.warn;
+  log.warn = (event, details) => {
+    warnings.push({ event, details });
+  };
+  try {
+    await fetchBattleNetCharacters({
+      accessToken: "secret-token",
+      region: "us",
+      fetchImpl: (url) => worldResponse(url, { midnight: 200, forever: 503 }, {
+        midnight: oneCharacter("Ana", 90, "Paladin"),
+      }),
+    });
+  } finally {
+    log.warn = original;
+  }
+  assert.deepEqual(warnings, [{
+    event: "battlenet_characters",
+    details: { world: "forever", status: 503 },
+  }]);
+  assert.equal(JSON.stringify(warnings).includes("secret-token"), false);
+  assert.equal(JSON.stringify(warnings).includes("Ana"), false);
+});
+
+function linkedAccountDb(account) {
+  let calls = 0;
+  function chain(rows) {
+    const query = {
+      from: () => query,
+      innerJoin: () => query,
+      leftJoin: () => query,
+      where: () => query,
+      orderBy: () => query,
+      limit: () => Promise.resolve(rows),
+    };
+    return query;
+  }
+  return {
+    select() {
+      calls += 1;
+      if (calls === 1) {
+        return chain([{
+          id: 7,
+          email: null,
+          emailHash: null,
+          emailEncrypted: null,
+          emailVerifiedAt: new Date(),
+          battleTag: null,
+          oauthAccountId: 3,
+          battleTagEncrypted: null,
+        }]);
+      }
+      return chain([account]);
+    },
+  };
+}
+
+async function withTokenSecret(run) {
+  const previous = process.env.AUTH_TOKEN_SECRET;
+  process.env.AUTH_TOKEN_SECRET = "test-auth-token-secret";
+  try {
+    return await run();
+  } finally {
+    if (previous === undefined) delete process.env.AUTH_TOKEN_SECRET;
+    else process.env.AUTH_TOKEN_SECRET = previous;
+  }
+}
+
+function signedInRequest() {
+  return { headers: { cookie: "wowsim_session=session-token" } };
+}
+
+test("an expired Battle.net token returns 401", async () => {
+  await withTokenSecret(async () => {
+    const result = await listUserCharacters(
+      linkedAccountDb({
+        accessTokenEnc: encryptToken("access-token"),
+        tokenExpiresAt: new Date(Date.now() + 60 * 1000),
+        region: "us",
+      }),
+      signedInRequest(),
+      () => Promise.resolve(jsonResponse(401, {})),
+    );
+    assert.equal(result.status, 401);
+    assert.equal(result.body.error, "Battle.net session expired, sign in again");
+    assert.equal(result.body.code, "BATTLENET_EXPIRED");
+  });
+});
+
+test("both worlds failing returns 502", async () => {
+  await withTokenSecret(async () => {
+    await assert.rejects(
+      () => fetchBattleNetCharacters({
+        accessToken: "token",
+        region: "us",
+        fetchImpl: () => Promise.resolve(jsonResponse(500, {})),
+      }),
+      (error) => error instanceof BattleNetFailure,
+    );
+    const result = await listUserCharacters(
+      linkedAccountDb({
+        accessTokenEnc: encryptToken("access-token"),
+        tokenExpiresAt: new Date(Date.now() + 60 * 1000),
+        region: "us",
+      }),
+      signedInRequest(),
+      () => Promise.resolve(jsonResponse(500, {})),
+    );
+    assert.equal(result.status, 502);
+    assert.equal(result.body.error, "Could not load Battle.net characters");
+  });
 });

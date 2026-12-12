@@ -4,6 +4,7 @@ import { encryptField } from "./authCrypto.js";
 import { createSession, decryptToken, encryptToken, pruneAuthRowsThrottled, readSessionUser } from "./auth.js";
 import { foreverDisplayName } from "./character.js";
 import { oauthAccounts, users } from "./db/schema.js";
+import { log } from "./logger.js";
 
 const STATE_COOKIE = "wowsim_bnet_state";
 const STATE_MAX_AGE_SECONDS = 10 * 60;
@@ -256,20 +257,58 @@ function profileUrl(region, namespace) {
   return `https://${region}.api.blizzard.com/profile/user/wow?namespace=${namespace}&locale=en_US`;
 }
 
+function profileNamespace(region, game) {
+  if (game === "forever") return `profile-forever-${region}`;
+  return `profile-${region}`;
+}
+
+async function discardBody(response) {
+  if (typeof response?.arrayBuffer === "function") {
+    await response.arrayBuffer().catch(() => {});
+  }
+}
+
+async function loadWorldCharacters({ fetchImpl, region, game, headers }) {
+  let response;
+  try {
+    response = await fetchImpl(profileUrl(region, profileNamespace(region, game)), { headers });
+  } catch {
+    log.warn("battlenet_characters", { world: game, status: 0 });
+    return { ok: false, status: 0, characters: [] };
+  }
+
+  const status = response.status;
+  if (status === 404) {
+    await discardBody(response);
+    return { ok: true, status, characters: [] };
+  }
+  if (status !== 200) {
+    log.warn("battlenet_characters", { world: game, status });
+    await discardBody(response);
+    return { ok: false, status, characters: [] };
+  }
+
+  try {
+    const payload = await readJson(response);
+    return {
+      ok: true,
+      status,
+      characters: mapUserCharacters(payload, region, game),
+    };
+  } catch {
+    return { ok: false, status, characters: [] };
+  }
+}
+
 export async function fetchBattleNetCharacters({ accessToken, region, fetchImpl = fetch }) {
   const headers = { Authorization: `Bearer ${accessToken}` };
-  const [midnight, forever] = await Promise.all([
-    fetchImpl(profileUrl(region, `profile-${region}`), { headers }),
-    fetchImpl(profileUrl(region, `profile-forever-${region}`), { headers }),
+  const worlds = await Promise.all([
+    loadWorldCharacters({ fetchImpl, region, game: "midnight", headers }),
+    loadWorldCharacters({ fetchImpl, region, game: "forever", headers }),
   ]);
-  if (midnight.status === 401 || forever.status === 401) throw new BattleNetExpiredError();
-  if (!midnight.ok) throw new BattleNetFailure();
-  if (forever.status !== 404 && !forever.ok) throw new BattleNetFailure();
-  const foreverPayload = forever.status === 404 ? { wow_accounts: [] } : await readJson(forever);
-  return sortCharacters([
-    ...mapUserCharacters(await readJson(midnight), region, "midnight"),
-    ...mapUserCharacters(foreverPayload, region, "forever"),
-  ]);
+  if (worlds.some((world) => world.status === 401)) throw new BattleNetExpiredError();
+  if (!worlds.some((world) => world.ok)) throw new BattleNetFailure();
+  return sortCharacters(worlds.flatMap((world) => world.characters));
 }
 
 function tokenExpiresAt(expiresIn) {
