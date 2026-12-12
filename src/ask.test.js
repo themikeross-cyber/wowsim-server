@@ -441,3 +441,24 @@ test("a question with no searchable terms skips keyword search", async () => {
   assert.equal(rows.length, 1);
   assert.equal(rows[0].chunkIndex, chunk.chunkIndex);
 });
+
+test("an enchant check drops the prompt verb and a character-only answer has no source", async () => {
+  const keyword = buildKeywordQuery("Check my enchants & gems");
+  assert.equal(keyword.text, "enchants gems");
+  assert.equal(/\bcheck\b/.test(keyword.text), false);
+  assert.equal(keyword.like, "");
+
+  const answer = "The head slot has no enchant and no gems.";
+  const deps = recordingDeps(answer);
+  const response = await withAskServer(deps, (port) => httpJson(port, {
+    question: "Check my enchants & gems",
+    game: "midnight",
+    characterContext: loadedCharacter(),
+  }));
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.json, { answer, source: null });
+  assert.match(deps.calls.prompts[0].prompt, /omit the USED: line/);
+  assert.match(deps.calls.prompts[0].prompt, /specific slot or enchant/);
+  assert.match(deps.calls.prompts[0].context, /<loaded_character_data>/);
+});
