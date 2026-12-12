@@ -1,0 +1,196 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { loadGearCatalog, matchJournalInstances, selectJournalTier } from "./gearCatalog.js";
+import { log } from "./logger.js";
+
+const tiers = [
+  { id: 10, name: "Classic", dungeons: [{ id: 3, name: "Deadmines" }] },
+  { id: 90, name: "Midnight", raids: [{ id: 1, name: "Manaforge Omega" }] },
+  { id: 20, name: "Current Season", dungeons: [{ id: 2, name: "Eco-Dome Al'dani" }] },
+  { id: 91, name: "Current Season" },
+];
+
+test("the journal tier prefers Current Season when it lists instances", () => {
+  assert.equal(selectJournalTier(tiers).id, 20);
+  assert.equal(selectJournalTier([
+    { id: 91, name: "Current Season" },
+    tiers[1],
+    tiers[0],
+  ]).id, 90);
+  assert.equal(selectJournalTier([
+    { id: 5, name: "Classic" },
+    { id: 91, name: "Current Season", raids: [], dungeons: [] },
+  ]), null);
+});
+
+test("a missing journal name does not drop the instances that matched", () => {
+  const instances = [
+    { id: 9, name: "The Venomous Abyss" },
+    { id: 4, name: "Eco-Dome Al'dani" },
+  ];
+  assert.deepEqual(
+    matchJournalInstances(["Missing Dungeon", "Eco-Dome Al'dani"], instances),
+    [{ id: 4, name: "Eco-Dome Al'dani" }],
+  );
+  assert.equal(matchJournalInstances(["Missing Dungeon"], instances), null);
+});
+
+function equippable(id, name) {
+  return {
+    id,
+    name,
+    is_equippable: true,
+    inventory_type: { type: "HEAD" },
+    item_class: { name: "Armor" },
+    item_subclass: { name: "Cloth" },
+    preview_item: { stats: [{ type: { type: "INTELLECT" } }] },
+  };
+}
+
+function catalogWorld() {
+  const calls = [];
+  const fetchData = async (path, namespace) => {
+    calls.push([path, namespace]);
+    if (path === "/data/wow/journal-expansion/index") {
+      return {
+        tiers: [
+          { id: 10, name: "Classic" },
+          { id: 40, name: "Midnight" },
+          { id: 70, name: "Current Season" },
+        ],
+      };
+    }
+    if (path === "/data/wow/journal-expansion/70") {
+      return { id: 70, name: "Current Season", raids: [], dungeons: [] };
+    }
+    if (path === "/data/wow/journal-expansion/40") {
+      return {
+        id: 40,
+        name: "Midnight",
+        raids: [
+          { id: 1, name: "Raid" },
+          { id: 3, name: "Broken" },
+        ],
+        dungeons: [{ id: 2, name: "Pit" }],
+      };
+    }
+    if (path === "/data/wow/journal-instance/1") {
+      return { name: "Raid", encounters: [{ id: 10 }, { id: 11 }, { id: 12 }] };
+    }
+    if (path === "/data/wow/journal-instance/2") {
+      return { name: "Pit", encounters: [{ id: 20 }] };
+    }
+    if (path === "/data/wow/journal-instance/3") throw new Error("instance down");
+    if (path === "/data/wow/journal-encounter/10") {
+      return { name: "First", items: [{ item: { id: 100 } }] };
+    }
+    if (path === "/data/wow/journal-encounter/11") throw new Error("encounter down");
+    if (path === "/data/wow/journal-encounter/12") {
+      return { name: "Last", items: [{ item: { id: 102 } }] };
+    }
+    if (path === "/data/wow/journal-encounter/20") {
+      return { name: "Boss", items: [{ item: { id: 200 } }] };
+    }
+    if (path === "/data/wow/item/100") return equippable(100, "First Helm");
+    if (path === "/data/wow/item/102") return equippable(102, "Last Helm");
+    if (path === "/data/wow/item/200") throw new Error("item down");
+    throw new Error(`unexpected ${path}`);
+  };
+  const fetchIcon = async (itemId) => {
+    if (itemId === 100) throw new Error("icon down");
+    return `https://icons.example/${itemId}.jpg`;
+  };
+  return { calls, fetchData, fetchIcon };
+}
+
+test("the catalog uses the live journal expansion and skips one failed entry", async () => {
+  const world = catalogWorld();
+  const warnings = [];
+  const original = log.warn;
+  log.warn = (event, details) => warnings.push({ event, details });
+  try {
+    const items = await loadGearCatalog("us", world);
+    const byId = new Map(items.map((item) => [item.id, item]));
+    assert.deepEqual([...byId.keys()].sort((left, right) => left - right), [100, 102]);
+    assert.equal(byId.get(100).canReach344, false);
+    assert.equal(byId.get(100).iconUrl, null);
+    assert.equal(byId.get(102).canReach344, true);
+    assert.equal(byId.get(102).iconUrl, "https://icons.example/102.jpg");
+    assert.equal(byId.get(102).source.instance, "Raid");
+    assert.equal(byId.get(102).source.encounter, "Last");
+    assert.deepEqual(warnings, [{ event: "gear_catalog_partial", details: { failedInstances: 1 } }]);
+    assert.equal(world.calls.some((call) => call[0] === "/data/wow/journal-expansion/10"), false);
+    assert.deepEqual(world.calls[0], ["/data/wow/journal-expansion/index", "static-us"]);
+    assert.deepEqual(world.calls[1], ["/data/wow/journal-expansion/70", "static-us"]);
+    assert.equal(world.calls.some((call) => call[0] === "/data/wow/journal-expansion/40"), true);
+  } finally {
+    log.warn = original;
+  }
+});
+
+test("Current Season is used when its journal lists raids", async () => {
+  const calls = [];
+  const fetchData = async (path, namespace) => {
+    calls.push([path, namespace]);
+    if (path === "/data/wow/journal-expansion/index") {
+      return {
+        tiers: [
+          { id: 40, name: "Midnight" },
+          { id: 70, name: "Current Season" },
+        ],
+      };
+    }
+    if (path === "/data/wow/journal-expansion/70") {
+      return {
+        id: 70,
+        name: "Current Season",
+        raids: [{ id: 1, name: "Raid" }],
+        dungeons: [],
+      };
+    }
+    if (path === "/data/wow/journal-instance/1") {
+      return { name: "Raid", encounters: [{ id: 10 }, { id: 11 }, { id: 12 }] };
+    }
+    if (path === "/data/wow/journal-encounter/10") return { name: "First", items: [{ item: { id: 100 } }] };
+    if (path === "/data/wow/journal-encounter/11") return { name: "Middle", items: [] };
+    if (path === "/data/wow/journal-encounter/12") return { name: "Last", items: [{ item: { id: 102 } }] };
+    if (path === "/data/wow/item/100") return equippable(100, "First Helm");
+    if (path === "/data/wow/item/102") return equippable(102, "Last Helm");
+    throw new Error(`unexpected ${path}`);
+  };
+  const items = await loadGearCatalog("us", {
+    fetchData,
+    fetchIcon: async () => "https://icons.example/item.jpg",
+  });
+  assert.deepEqual(items.map((item) => [item.id, item.canReach344]).sort((left, right) => left[0] - right[0]), [
+    [100, false],
+    [102, true],
+  ]);
+  assert.equal(calls.some((call) => call[0] === "/data/wow/journal-expansion/40"), false);
+});
+
+test("a catalog with no usable items throws BlizzardFailure", async () => {
+  const warnings = [];
+  const original = log.warn;
+  log.warn = (event, details) => warnings.push({ event, details });
+  try {
+    await assert.rejects(
+      () => loadGearCatalog("us", {
+        fetchData: async (path) => {
+          if (path === "/data/wow/journal-expansion/index") {
+            return { tiers: [{ id: 40, name: "Midnight" }] };
+          }
+          if (path === "/data/wow/journal-expansion/40") {
+            return { id: 40, raids: [{ id: 3, name: "Broken" }] };
+          }
+          throw new Error("instance down");
+        },
+        fetchIcon: async () => null,
+      }),
+      { name: "BlizzardFailure" },
+    );
+    assert.deepEqual(warnings, [{ event: "gear_catalog_partial", details: { failedInstances: 1 } }]);
+  } finally {
+    log.warn = original;
+  }
+});

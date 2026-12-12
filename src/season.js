@@ -45,8 +45,9 @@ export function levelOptions(equippedItemLevel, canReach344 = false) {
   return [...options].sort((a, b) => a - b);
 }
 
-export function canReachRaidBonus(instanceName, encounterIndex, encounterCount) {
-  if (normalizeInstanceName(instanceName) !== normalizeInstanceName(raidName)) return false;
+export function canReachRaidBonus(instanceName, encounterIndex, encounterCount, isRaid = false) {
+  const namedRaid = normalizeInstanceName(instanceName) === normalizeInstanceName(raidName);
+  if (!isRaid && !namedRaid) return false;
   if (!Number.isInteger(encounterCount) || encounterCount < 1) return false;
   if (!Number.isInteger(encounterIndex) || encounterIndex < 0) return false;
   return encounterIndex >= encounterCount - 2;

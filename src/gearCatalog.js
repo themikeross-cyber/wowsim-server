@@ -1,12 +1,9 @@
 import { BlizzardFailure, fetchGameData, fetchItemIconUrl } from "./character.js";
-import {
-  canReachRaidBonus,
-  fetchCurrentDungeonNames,
-  normalizeInstanceName,
-  raidName,
-} from "./season.js";
+import { log } from "./logger.js";
+import { canReachRaidBonus, normalizeInstanceName } from "./season.js";
 
 const catalogTtlMs = 24 * 60 * 60 * 1000;
+const catalogFetchLimit = 12;
 const catalogCache = new Map();
 const catalogRequests = new Map();
 
@@ -93,12 +90,67 @@ export function matchJournalInstances(names, instances) {
   const seen = new Set();
   for (const name of names) {
     const hit = byName.get(normalizeInstanceName(name));
-    if (!hit) return null;
+    if (!hit) continue;
     if (seen.has(hit.id)) continue;
     seen.add(hit.id);
     matched.push(hit);
   }
-  return matched;
+  return matched.length > 0 ? matched : null;
+}
+
+function tierId(tier) {
+  const id = finiteNumber(tier?.id);
+  return id == null ? null : Math.round(id);
+}
+
+function isCurrentSeason(tier) {
+  return normalizeInstanceName(tier?.name) === "current season";
+}
+
+function listedInstances(tier) {
+  const groups = [
+    [tier?.raids, true],
+    [tier?.dungeons, false],
+  ];
+  const seen = new Set();
+  const instances = [];
+  for (const [entries, isRaid] of groups) {
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      const id = finiteNumber(entry?.id);
+      if (id == null || seen.has(id)) continue;
+      seen.add(id);
+      instances.push({
+        id: Math.round(id),
+        name: text(entry?.name),
+        isRaid,
+      });
+    }
+  }
+  return instances;
+}
+
+export function selectJournalTier(tiers) {
+  const list = Array.isArray(tiers) ? tiers : [];
+  const current = list.find((tier) => isCurrentSeason(tier));
+  if (current && listedInstances(current).length > 0) return current;
+  const ranked = list
+    .filter((tier) => !isCurrentSeason(tier) && listedInstances(tier).length > 0)
+    .sort((left, right) => (tierId(right) ?? -1) - (tierId(left) ?? -1));
+  return ranked[0] ?? null;
+}
+
+async function resolveJournalTier(tiers, fetchTier) {
+  const list = (Array.isArray(tiers) ? tiers : []).filter((tier) => tierId(tier) != null);
+  const current = list.find((tier) => isCurrentSeason(tier));
+  const rest = list
+    .filter((tier) => tier !== current)
+    .sort((left, right) => tierId(right) - tierId(left));
+  for (const tier of current ? [current, ...rest] : rest) {
+    const ready = listedInstances(tier).length > 0 ? tier : await fetchTier(tier).catch(() => null);
+    if (ready && listedInstances(ready).length > 0) return ready;
+  }
+  return null;
 }
 
 function primaryStatsOf(payload) {
@@ -170,13 +222,13 @@ function dedupeRefs(refs) {
   return [...byId.values()];
 }
 
-async function loadEncounter(instanceName, encounter, encounterIndex, encounterCount, fetchData, namespace) {
+async function loadEncounter(instanceName, encounter, encounterIndex, encounterCount, isRaid, fetchData, namespace) {
   const id = finiteNumber(encounter?.id);
   if (id == null) throw new BlizzardFailure();
   const payload = await fetchData(`/data/wow/journal-encounter/${Math.round(id)}`, namespace);
   if (!payload) throw new BlizzardFailure();
   const encounterName = text(payload.name) || text(encounter?.name);
-  const canReach344 = canReachRaidBonus(instanceName, encounterIndex, encounterCount);
+  const canReach344 = canReachRaidBonus(instanceName, encounterIndex, encounterCount, isRaid);
   const source = { instance: instanceName, encounter: encounterName, encounterIndex };
   const entries = Array.isArray(payload.items) ? payload.items : [];
   const refs = [];
@@ -189,37 +241,75 @@ async function loadEncounter(instanceName, encounter, encounterIndex, encounterC
 }
 
 async function loadInstance(instance, fetchData, namespace) {
-  const payload = await fetchData(`/data/wow/journal-instance/${instance.id}`, namespace);
-  if (!payload || !Array.isArray(payload.encounters)) throw new BlizzardFailure();
+  let payload;
+  try {
+    payload = await fetchData(`/data/wow/journal-instance/${instance.id}`, namespace);
+  } catch {
+    return { failed: true, refs: [] };
+  }
+  if (!payload || !Array.isArray(payload.encounters)) return { failed: true, refs: [] };
   const instanceName = text(payload.name) || instance.name;
-  const groups = await Promise.all(payload.encounters.map((encounter, encounterIndex) => (
-    loadEncounter(instanceName, encounter, encounterIndex, payload.encounters.length, fetchData, namespace)
-  )));
-  return groups.flat();
+  const groups = await Promise.all(payload.encounters.map(async (encounter, encounterIndex) => {
+    try {
+      return await loadEncounter(
+        instanceName,
+        encounter,
+        encounterIndex,
+        payload.encounters.length,
+        instance.isRaid === true,
+        fetchData,
+        namespace,
+      );
+    } catch {
+      return [];
+    }
+  }));
+  return { failed: false, refs: groups.flat() };
 }
 
-async function loadGearCatalog(region) {
-  const limitRun = createLimiter(5);
+export async function loadGearCatalog(region, {
+  fetchData: fetchGame = (path, dataNamespace, options) => fetchGameData(region, path, dataNamespace, options),
+  fetchIcon: fetchIconUrl = (itemId) => fetchItemIconUrl(region, itemId),
+} = {}) {
+  const limitRun = createLimiter(catalogFetchLimit);
   const namespace = `static-${region}`;
   const fetchData = (path, dataNamespace, options) => (
-    limitRun(() => fetchGameData(region, path, dataNamespace, options))
+    limitRun(() => fetchGame(path, dataNamespace, options))
   );
-  const fetchIcon = (itemId) => limitRun(() => fetchItemIconUrl(region, itemId));
+  const fetchIcon = (itemId) => limitRun(() => fetchIconUrl(itemId));
 
-  const [dungeonNames, journalIndex] = await Promise.all([
-    fetchCurrentDungeonNames(region, fetchData),
-    fetchData("/data/wow/journal-instance/index", namespace),
-  ]);
-  const matched = matchJournalInstances([raidName, ...dungeonNames], journalIndex?.instances);
-  if (!matched || matched.length === 0) throw new BlizzardFailure();
+  let tiers = [];
+  try {
+    const index = await fetchData("/data/wow/journal-expansion/index", namespace);
+    tiers = Array.isArray(index?.tiers) ? index.tiers : [];
+  } catch {
+    tiers = [];
+  }
 
-  const groups = await Promise.all(matched.map((instance) => loadInstance(instance, fetchData, namespace)));
-  const unique = dedupeRefs(groups.flat());
+  const tier = await resolveJournalTier(tiers, (entry) => (
+    fetchData(`/data/wow/journal-expansion/${tierId(entry)}`, namespace)
+  ));
+  const instances = tier ? listedInstances(tier) : [];
+  const loaded = await Promise.all(instances.map((instance) => loadInstance(instance, fetchData, namespace)));
+  const failedInstances = loaded.filter((result) => result.failed).length;
+  if (failedInstances > 0) log.warn("gear_catalog_partial", { failedInstances });
+
+  const unique = dedupeRefs(loaded.flatMap((result) => result.refs));
   const items = [];
   await Promise.all(unique.map(async (ref) => {
-    const payload = await fetchData(`/data/wow/item/${ref.id}`, namespace, { notFound: "empty" });
+    let payload;
+    try {
+      payload = await fetchData(`/data/wow/item/${ref.id}`, namespace, { notFound: "empty" });
+    } catch {
+      return;
+    }
     if (!payload) return;
-    const iconUrl = await fetchIcon(ref.id);
+    let iconUrl = null;
+    try {
+      iconUrl = await fetchIcon(ref.id);
+    } catch {
+      iconUrl = null;
+    }
     const item = toCatalogItem(payload, ref, iconUrl);
     if (item) items.push(item);
   }));

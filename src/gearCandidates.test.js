@@ -491,6 +491,10 @@ test("journal instances match by normalized name", () => {
       { id: 4, name: "Eco-Dome Al’dani" },
     ],
   );
+  assert.deepEqual(
+    matchJournalInstances(["Missing Dungeon", "The Venomous Abyss"], instances),
+    [{ id: 9, name: "The Venomous Abyss" }],
+  );
   assert.equal(matchJournalInstances(["Missing Dungeon"], instances), null);
 });
 
