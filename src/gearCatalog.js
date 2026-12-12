@@ -1,9 +1,10 @@
 import { BlizzardFailure, fetchGameData, fetchItemIconUrl } from "./character.js";
 import { log } from "./logger.js";
-import { canReachRaidBonus, fetchCurrentDungeonNames, normalizeInstanceName } from "./season.js";
+import { canReachRaidBonus, fetchCurrentDungeonNames, normalizeInstanceName, raidName } from "./season.js";
 
 const catalogTtlMs = 24 * 60 * 60 * 1000;
 const catalogFetchLimit = 12;
+const iconBackfillLimit = 6;
 const catalogCache = new Map();
 const catalogRequests = new Map();
 
@@ -144,17 +145,30 @@ function mergeInstances(current, extra) {
   return merged;
 }
 
-async function mergeKeystoneDungeons(region, instances, fetchData) {
+function instanceNamed(instances, name) {
+  const target = normalizeInstanceName(name);
+  return instances.some((instance) => normalizeInstanceName(instance?.name) === target);
+}
+
+function seasonRaidInstance(index) {
+  const matched = matchJournalInstances([raidName], journalInstanceEntries(index));
+  if (!matched) return null;
+  return { ...matched[0], isRaid: true };
+}
+
+function flagSeasonRaid(instances) {
+  const target = normalizeInstanceName(raidName);
+  for (const instance of instances) {
+    if (normalizeInstanceName(instance?.name) === target) instance.isRaid = true;
+  }
+}
+
+async function mergeKeystoneDungeons(region, instances, fetchData, readJournalIndex) {
   try {
     const names = await fetchCurrentDungeonNames(region, fetchData);
-    const index = await fetchData("/data/wow/journal-instance/index", `static-${region}`);
-    const journal = journalInstanceEntries(index).flatMap((entry) => {
-      const id = finiteNumber(entry?.id);
-      const name = text(entry?.name);
-      if (id == null || !name) return [];
-      return [{ id: Math.round(id), name, isRaid: false }];
-    });
-    const matched = matchJournalInstances(names, journal);
+    const index = await readJournalIndex();
+    if (!index) return instances;
+    const matched = matchJournalInstances(names, journalInstanceEntries(index));
     if (!matched) return instances;
     return mergeInstances(instances, matched.map((instance) => ({ ...instance, isRaid: false })));
   } catch {
@@ -413,16 +427,31 @@ export async function loadGearCatalog(region, {
       fetchData(`/data/wow/journal-expansion/${tierId(entry)}`, namespace)
     ))
     : null;
+  let journalIndex;
+  let journalIndexLoaded = false;
+  async function readJournalIndex() {
+    if (journalIndexLoaded) return journalIndex;
+    journalIndexLoaded = true;
+    try {
+      journalIndex = await fetchData("/data/wow/journal-instance/index", namespace);
+    } catch {
+      journalIndex = null;
+    }
+    return journalIndex;
+  }
+
   let instances = tier ? listedInstances(tier) : [];
   if (instances.length === 0) {
-    try {
-      const index = await fetchData("/data/wow/journal-instance/index", namespace);
-      instances = highestJournalInstances(index);
-    } catch {
-      instances = [];
-    }
+    const index = await readJournalIndex();
+    instances = index ? highestJournalInstances(index) : [];
   }
-  instances = await mergeKeystoneDungeons(region, instances, fetchData);
+  // Current Season can list older raids only. Keep raidName from the same journal index keystone merging uses.
+  if (!instanceNamed(instances, raidName)) {
+    const raid = seasonRaidInstance(await readJournalIndex());
+    if (raid) instances = mergeInstances(instances, [raid]);
+  }
+  instances = await mergeKeystoneDungeons(region, instances, fetchData, readJournalIndex);
+  flagSeasonRaid(instances);
   if (instances.length === 0) {
     failCatalog(tiers.length === 0 ? "tiers" : "instances", tiers.length, 0, 0);
   }
@@ -451,6 +480,45 @@ export async function loadGearCatalog(region, {
   }));
   if (items.length === 0) failCatalog("items", tiers.length, instances.length, unique.length);
   return items;
+}
+
+export async function backfillCandidateIcons(catalog, candidates, fetchIcon) {
+  try {
+    if (typeof fetchIcon !== "function" || !Array.isArray(candidates)) return;
+    const missing = candidates.filter((candidate) => (
+      candidate
+      && !candidate.iconUrl
+      && typeof candidate.itemId === "number"
+      && Number.isFinite(candidate.itemId)
+    ));
+    const ids = [...new Set(missing.map((candidate) => candidate.itemId))];
+    if (ids.length === 0) return;
+
+    const byId = new Map();
+    if (Array.isArray(catalog)) {
+      for (const item of catalog) {
+        if (item && typeof item.id === "number") byId.set(item.id, item);
+      }
+    }
+
+    const limitRun = createLimiter(iconBackfillLimit);
+    await Promise.all(ids.map((itemId) => limitRun(async () => {
+      let url = null;
+      try {
+        url = await fetchIcon(itemId);
+      } catch {
+        url = null;
+      }
+      if (typeof url !== "string" || !url) return;
+      for (const candidate of missing) {
+        if (candidate.itemId === itemId) candidate.iconUrl = url;
+      }
+      const item = byId.get(itemId);
+      if (item) item.iconUrl = url;
+    })));
+  } catch {
+    // A missing icon must not fail the candidates request.
+  }
 }
 
 function readCatalogCache(region) {

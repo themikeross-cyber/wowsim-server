@@ -32,6 +32,9 @@ let tokenExpiresAt = 0;
 let tokenRequest = null;
 
 const iconTtlMs = 24 * 60 * 60 * 1000;
+const iconRetryLimit = 2;
+const iconRetryBaseMs = 200;
+const iconRetryCapMs = 2000;
 const iconCache = new Map();
 
 export class CharacterNotFound extends Error {
@@ -339,47 +342,90 @@ function storeIconCache(namespace, id, url) {
   iconCache.set(`${namespace}:${id}`, { url, expiresAt: Date.now() + iconTtlMs });
 }
 
-async function fetchItemIcon(region, namespace, id, token) {
-  const url = new URL(`https://${region}.api.blizzard.com/data/wow/media/item/${id}`);
-  url.searchParams.set("namespace", namespace);
-  url.searchParams.set("locale", "en_US");
+function delay(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
 
-  let response;
-  try {
-    response = await fetch(url, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Battlenet-Namespace": namespace,
-      },
-      signal: AbortSignal.timeout(15000),
-    });
-  } catch {
-    return null;
+function retryAfterMs(response) {
+  const header = response?.headers?.get?.("retry-after");
+  if (typeof header !== "string" || !header.trim()) return null;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(Math.round(seconds * 1000), iconRetryCapMs);
   }
-
-  if (response.status === 401) {
-    await response.arrayBuffer().catch(() => {});
-    const error = new BlizzardFailure();
-    error.unauthorized = true;
-    throw error;
+  const when = Date.parse(header);
+  if (Number.isFinite(when)) {
+    return Math.min(Math.max(0, when - Date.now()), iconRetryCapMs);
   }
+  return null;
+}
 
-  if (!response.ok) {
-    await response.arrayBuffer().catch(() => {});
-    return null;
-  }
+function iconRetryDelayMs(response, attempt) {
+  const fromHeader = retryAfterMs(response);
+  if (fromHeader != null) return fromHeader;
+  return Math.min(iconRetryBaseMs * (2 ** attempt), iconRetryCapMs);
+}
 
-  let payload;
-  try {
-    payload = await response.json();
-  } catch {
-    return null;
-  }
-
+function iconAssetUrl(payload) {
   const icon = (payload?.assets ?? []).find(
     (asset) => asset?.key === "icon" && typeof asset.value === "string" && asset.value,
   );
   return icon?.value ?? null;
+}
+
+export async function fetchItemIcon(region, namespace, id, token, deps) {
+  const fetchImpl = typeof deps?.fetchImpl === "function" ? deps.fetchImpl : fetch;
+  const sleep = typeof deps?.sleep === "function" ? deps.sleep : delay;
+  const url = new URL(`https://${region}.api.blizzard.com/data/wow/media/item/${id}`);
+  url.searchParams.set("namespace", namespace);
+  url.searchParams.set("locale", "en_US");
+
+  for (let attempt = 0; attempt <= iconRetryLimit; attempt += 1) {
+    let response;
+    try {
+      response = await fetchImpl(url, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Battlenet-Namespace": namespace,
+        },
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch {
+      return null;
+    }
+
+    if (response.status === 401) {
+      await response.arrayBuffer().catch(() => {});
+      const error = new BlizzardFailure();
+      error.unauthorized = true;
+      throw error;
+    }
+
+    if (response.status === 429 || (response.status >= 500 && response.status <= 599)) {
+      const wait = iconRetryDelayMs(response, attempt);
+      await response.arrayBuffer().catch(() => {});
+      if (attempt >= iconRetryLimit) return null;
+      await sleep(wait);
+      continue;
+    }
+
+    if (!response.ok) {
+      await response.arrayBuffer().catch(() => {});
+      return null;
+    }
+
+    let payload;
+    try {
+      payload = await response.json();
+    } catch {
+      return null;
+    }
+    return iconAssetUrl(payload);
+  }
+
+  return null;
 }
 
 async function itemIconUrl(region, namespace, id, token) {
