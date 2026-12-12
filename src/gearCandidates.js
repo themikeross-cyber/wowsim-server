@@ -114,6 +114,14 @@ function isRecommended(item, primaryStat) {
   return primaryMatches(item, primaryStat);
 }
 
+function finiteBaseLevel(value) {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function statsMatchLevel(baseItemLevel, itemLevel) {
+  return Boolean(baseItemLevel && itemLevel && baseItemLevel === itemLevel);
+}
+
 function compareCandidates(a, b) {
   const instance = a.source.instance.localeCompare(b.source.instance, "en");
   if (instance !== 0) return instance;
@@ -168,6 +176,8 @@ export function selectGearCandidates({ character, slot, catalog = [], spec = nul
       armor: typeof item.armor === "number" && Number.isFinite(item.armor) ? item.armor : null,
       spells: Array.isArray(item.spells) ? item.spells : [],
       itemSubclass: item.itemSubclass ?? "",
+      baseItemLevel: finiteBaseLevel(item.baseItemLevel),
+      statsScaled: statsMatchLevel(item.baseItemLevel, equippedLevel),
     });
   }
 

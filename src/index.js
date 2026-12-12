@@ -33,6 +33,7 @@ import { handleContact } from "./contact.js";
 import { authNoStore, authOriginGuard, securityHeaders, setRetryAfter } from "./httpSecurity.js";
 import { BlizzardFailure, CharacterNotFound, ForeverUnavailable, fetchCharacter, fetchRealms, isRegion, validateCharacterQuery } from "./character.js";
 import { fetchGearCatalog } from "./gearCatalog.js";
+import { handleItemPreview } from "./itemPreview.js";
 import { isItemSlot, selectGearCandidates } from "./gearCandidates.js";
 import { selectForeverCandidates } from "./foreverGear.js";
 import { fetchSpecializations, findSpecialization } from "./specs.js";
@@ -549,6 +550,10 @@ app.get("/api/items/candidates", async (req, res) => {
     }
     finish(502, { error: "Blizzard request failed" }, reason);
   }
+});
+
+app.get("/api/items/preview", (req, res) => {
+  handleItemPreview(req, res);
 });
 
 app.get("/api/sim/profile", async (req, res) => {

@@ -207,6 +207,8 @@ test("filters catalog items by slot, armor, weapon, primary stat, and class", ()
     armor: null,
     spells: [],
     itemSubclass: "Cloth",
+    baseItemLevel: null,
+    statsScaled: false,
   });
   assert.equal(mageChest.game, "midnight");
   assert.deepEqual(mageChest.candidates.map((candidate) => candidate.itemId), [10, 12, 30]);
@@ -254,6 +256,41 @@ test("midnight candidates include tooltip quality, stats, armor, and spells", ()
   assert.equal(candidate.armor, 4);
   assert.deepEqual(candidate.spells, ["Equip: Your spells have a chance to explode."]);
   assert.equal(candidate.itemSubclass, "Miscellaneous");
+});
+
+test("midnight candidate stats are scaled only when the base item level matches", () => {
+  const character = {
+    level: 90,
+    class: "Mage",
+    activeSpec: "Frost",
+    items: { head: { itemId: 1, itemLevel: 344 } },
+  };
+  const spec = { className: "Mage", name: "Frost", primaryStat: "Intellect" };
+  const shared = {
+    inventoryType: "HEAD",
+    itemSubclass: "Cloth",
+    primaryStats: ["Intellect"],
+    stats: [{ name: "Intellect", value: 7 }],
+    armor: 17,
+    source: { instance: "Raid", encounter: "Boss", encounterIndex: 0 },
+  };
+  const low = selectGearCandidates({
+    character,
+    slot: "head",
+    spec,
+    catalog: [piece({ id: 80, name: "Base Helm", baseItemLevel: 17, ...shared })],
+  });
+  assert.equal(low.candidates[0].baseItemLevel, 17);
+  assert.equal(low.candidates[0].statsScaled, false);
+  assert.deepEqual(low.candidates[0].stats, [{ name: "Intellect", value: 7 }]);
+  const matched = selectGearCandidates({
+    character,
+    slot: "head",
+    spec,
+    catalog: [piece({ id: 81, name: "Matched Helm", baseItemLevel: 344, ...shared })],
+  });
+  assert.equal(matched.candidates[0].baseItemLevel, 344);
+  assert.equal(matched.candidates[0].statsScaled, true);
 });
 
 test("weapon rules distinguish two-hand, shield, and Devourer", () => {

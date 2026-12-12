@@ -128,6 +128,10 @@ function localSpecializations() {
   });
 }
 
+export function listPlayableSpecializations() {
+  return localSpecializations();
+}
+
 export async function fetchSpecializations() {
   return localSpecializations();
 }

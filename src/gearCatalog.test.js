@@ -191,6 +191,7 @@ test("catalog items keep quality, stats, armor, and spell descriptions", async (
           item_subclass: { name: "Cloth" },
           quality: { type: "EPIC" },
           preview_item: {
+            level: { value: 17 },
             armor: { value: 42 },
             stats: [
               { type: { name: "Intellect" }, value: 15 },
@@ -212,6 +213,7 @@ test("catalog items keep quality, stats, armor, and spell descriptions", async (
           is_equippable: true,
           inventory_type: { type: "FINGER" },
           item_subclass: { name: "Miscellaneous" },
+          level: 89,
           preview_item: { quality: { type: "RARE" } },
           stats: [{ type: { name: "Haste" }, value: 8 }],
         };
@@ -227,6 +229,8 @@ test("catalog items keep quality, stats, armor, and spell descriptions", async (
   assert.equal(helm.armor, 42);
   assert.deepEqual(helm.spells, ["Equip: Gain a spark.", "Use: Explode."]);
   assert.equal(helm.itemSubclass, "Cloth");
+  assert.equal(helm.baseItemLevel, 17);
+  assert.equal(band.baseItemLevel, 89);
   assert.equal(band.quality, "rare");
   assert.deepEqual(band.stats, [{ name: "Haste", value: 8 }]);
   assert.equal(band.armor, null);

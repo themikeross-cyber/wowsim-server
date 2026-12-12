@@ -251,6 +251,14 @@ function armorOf(payload) {
   return value == null ? null : value;
 }
 
+function baseItemLevelOf(payload) {
+  const preview = finiteNumber(payload?.preview_item?.level?.value);
+  if (preview != null && preview > 0) return Math.round(preview);
+  const level = finiteNumber(payload?.level);
+  if (level != null && level > 0) return Math.round(level);
+  return null;
+}
+
 function spellsOf(payload) {
   const spells = payload?.preview_item?.spells;
   if (!Array.isArray(spells)) return [];
@@ -279,6 +287,7 @@ function toCatalogItem(payload, ref, iconUrl) {
     stats: tooltipStats(payload),
     armor: armorOf(payload),
     spells: spellsOf(payload),
+    baseItemLevel: baseItemLevelOf(payload),
     primaryStats: primaryStatsOf(payload),
     playableClasses: playableClassesOf(payload),
     source: {
