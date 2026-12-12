@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
+import { planCorpusCleanup } from "../scripts/run-corpus-cleanup.mjs";
 import * as corpusCleanup from "./corpusCleanup.js";
 import { flagChunk, proposeChunkRename, updateChunkSection } from "./corpusCleanup.js";
 
@@ -77,6 +78,25 @@ test("flagChunk and proposeChunkRename keep the value and do not write to the da
   assert.equal(proposedLines.length, 1);
   assert.match(flaggedLines[0], /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z  app_corpus_chunks #88002  section: "Consumabl" -> "Consumabl"  flagged  reason: "truncated label"  chore-run$/);
   assert.match(proposedLines[0], /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z  app_corpus_chunks #88003  section: "WowSim gear" -> "WowSim gear"  rename_proposed_not_applied  proposed: "WoWsim99 gear"  reason: "stale WowSim name"  chore-run$/);
+});
+
+test("a garbled section label is flagged and not rewritten", () => {
+  const actions = planCorpusCleanup([{
+    id: 21,
+    source: "retail-midnight/items.md",
+    chunk_index: 0,
+    content: "# Armor Cloth Chest\nCloth chest pieces.",
+    game_version: "midnight",
+    section: "##~!@@",
+  }]);
+  assert.deepEqual(actions, [{
+    type: "flag",
+    id: 21,
+    field: "section",
+    before: "##~!@@",
+    reason: "unreadable or garbled section label - skipped without guessing",
+  }]);
+  assert.equal(actions.some((action) => action.type === "update"), false);
 });
 
 test("corpus cleanup exports no delete function", () => {

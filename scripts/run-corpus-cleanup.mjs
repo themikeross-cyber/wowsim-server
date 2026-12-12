@@ -71,6 +71,20 @@ function versionMismatch(row) {
   return "";
 }
 
+function isGarbledSection(value) {
+  const text = String(value ?? "");
+  if (text.trim() === "") return false;
+  for (const char of text) {
+    const code = char.codePointAt(0);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  if (!/[A-Za-z]/.test(text)) return true;
+  const compact = [...text].filter((char) => !/\s/u.test(char));
+  if (compact.length === 0) return false;
+  const noise = compact.filter((char) => !/[A-Za-z0-9]/.test(char)).length;
+  return noise > compact.length / 2;
+}
+
 function truncatedHeading(section, headings) {
   const label = collapsed(section);
   if (label.length < 4) return "";
@@ -106,6 +120,14 @@ function sectionEdits(row) {
       reason: headings.length === 0
         ? "blank section without a heading"
         : "blank section without a single exact heading",
+    }];
+  }
+  if (isGarbledSection(section)) {
+    return [{
+      type: "flag",
+      field: "section",
+      before: section,
+      reason: "unreadable or garbled section label - skipped without guessing",
     }];
   }
   const cutOff = truncatedHeading(section, headings);
