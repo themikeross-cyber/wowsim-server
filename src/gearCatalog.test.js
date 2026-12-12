@@ -43,6 +43,7 @@ function equippable(id, name) {
     inventory_type: { type: "HEAD" },
     item_class: { name: "Armor" },
     item_subclass: { name: "Cloth" },
+    quality: { type: "EPIC" },
     preview_item: { stats: [{ type: { type: "INTELLECT" } }] },
   };
 }
@@ -179,7 +180,7 @@ test("catalog items keep quality, stats, armor, and spell descriptions", async (
         return { name: "Raid", encounters: [{ id: 80 }] };
       }
       if (path === "/data/wow/journal-encounter/80") {
-        return { name: "Boss", items: [{ item: { id: 500 } }, { item: { id: 501 } }] };
+        return { name: "Boss", items: [{ item: { id: 500 } }, { item: { id: 501 } }, { item: { id: 502 } }] };
       }
       if (path === "/data/wow/item/500") {
         return {
@@ -218,6 +219,15 @@ test("catalog items keep quality, stats, armor, and spell descriptions", async (
           stats: [{ type: { name: "Haste" }, value: 8 }],
         };
       }
+      if (path === "/data/wow/item/502") {
+        return {
+          id: 502,
+          name: "Legendary Band",
+          is_equippable: true,
+          inventory_type: { type: "FINGER" },
+          quality: { type: "LEGENDARY" },
+        };
+      }
       throw new Error(path);
     },
     fetchIcon: async () => null,
@@ -230,11 +240,10 @@ test("catalog items keep quality, stats, armor, and spell descriptions", async (
   assert.deepEqual(helm.spells, ["Equip: Gain a spark.", "Use: Explode."]);
   assert.equal(helm.itemSubclass, "Cloth");
   assert.equal(helm.baseItemLevel, 17);
-  assert.equal(band.baseItemLevel, 89);
-  assert.equal(band.quality, "rare");
-  assert.deepEqual(band.stats, [{ name: "Haste", value: 8 }]);
-  assert.equal(band.armor, null);
-  assert.deepEqual(band.spells, []);
+  assert.equal(band, undefined);
+  const legendary = items.find((item) => item.id === 502);
+  assert.equal(legendary.quality, "legendary");
+  assert.deepEqual(items.map((item) => item.id).sort((left, right) => left - right), [500, 502]);
 });
 
 test("a catalog with no usable items throws BlizzardFailure", async () => {
@@ -300,8 +309,70 @@ test("an empty expansion journal falls back to the newest instances", async () =
     [301, true],
   ]);
   assert.equal(calls.includes("/data/wow/journal-instance/index"), true);
-  assert.equal(calls.includes("/data/wow/journal-instance/1"), false);
+  assert.equal(calls.includes("/data/wow/journal-instance/1"), true);
   assert.equal(calls.includes("/data/wow/journal-instance/13"), true);
+});
+
+test("the midnight tier keeps every instance and skips rare items", async () => {
+  const calls = [];
+  const dungeons = Array.from({ length: 13 }, (_, index) => ({
+    id: index + 1,
+    name: index === 12 ? "Coiled Altar" : `Dungeon ${index + 1}`,
+  }));
+  const fetchData = async (path) => {
+    calls.push(path);
+    if (path === "/data/wow/journal-expansion/index") {
+      return { tiers: [{ id: 40, name: "Midnight" }] };
+    }
+    if (path === "/data/wow/journal-expansion/40") {
+      return { id: 40, name: "Midnight", raids: [], dungeons };
+    }
+    if (path === "/data/wow/mythic-keystone/season/index") return { current_season: { id: 1 } };
+    if (path === "/data/wow/mythic-keystone/season/1") return { dungeons: [{ id: 9 }] };
+    if (path === "/data/wow/mythic-keystone/dungeon/9") return { name: "Maze Overlook" };
+    if (path === "/data/wow/journal-instance/index") {
+      return { instances: [{ id: 99, name: "Maze Overlook" }] };
+    }
+    if (path === "/data/wow/journal-instance/13") {
+      return { name: "Coiled Altar", encounters: [{ id: 130 }] };
+    }
+    if (path === "/data/wow/journal-instance/99") {
+      return { name: "Maze Overlook", encounters: [{ id: 990 }] };
+    }
+    if (path.startsWith("/data/wow/journal-instance/")) return { name: "Dungeon", encounters: [] };
+    if (path === "/data/wow/journal-encounter/130") {
+      return {
+        name: "Boss",
+        items: [{ item: { id: 500 } }, { item: { id: 501 } }],
+      };
+    }
+    if (path === "/data/wow/journal-encounter/990") {
+      return { name: "Warlord", items: [{ item: { id: 777 } }] };
+    }
+    if (path === "/data/wow/item/500") {
+      return {
+        ...equippable(500, "Maze-roa, Warlord's Fury"),
+        inventory_type: { type: "WEAPON" },
+      };
+    }
+    if (path === "/data/wow/item/501") {
+      return {
+        ...equippable(501, "Gauntlets of the Avian Sentinel"),
+        quality: { type: "RARE" },
+        inventory_type: { type: "HANDS" },
+      };
+    }
+    if (path === "/data/wow/item/777") return equippable(777, "Overlook Band");
+    throw new Error(`unexpected ${path}`);
+  };
+  const items = await loadGearCatalog("us", {
+    fetchData,
+    fetchIcon: async () => null,
+  });
+  assert.equal(calls.includes("/data/wow/journal-instance/1"), true);
+  assert.equal(calls.includes("/data/wow/journal-instance/13"), true);
+  assert.equal(calls.includes("/data/wow/journal-instance/99"), true);
+  assert.deepEqual(items.map((item) => item.name).sort(), ["Maze-roa, Warlord's Fury", "Overlook Band"]);
 });
 
 test("a journal with no tiers and no instances logs gear_catalog_failed", async () => {

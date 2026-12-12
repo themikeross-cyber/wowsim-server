@@ -1,10 +1,9 @@
 import { BlizzardFailure, fetchGameData, fetchItemIconUrl } from "./character.js";
 import { log } from "./logger.js";
-import { canReachRaidBonus, normalizeInstanceName } from "./season.js";
+import { canReachRaidBonus, fetchCurrentDungeonNames, normalizeInstanceName } from "./season.js";
 
 const catalogTtlMs = 24 * 60 * 60 * 1000;
 const catalogFetchLimit = 12;
-const fallbackInstanceCount = 12;
 const catalogCache = new Map();
 const catalogRequests = new Map();
 
@@ -131,7 +130,36 @@ function highestJournalInstances(index) {
     });
   }
   ranked.sort((left, right) => right.id - left.id);
-  return ranked.slice(0, fallbackInstanceCount);
+  return ranked;
+}
+
+function mergeInstances(current, extra) {
+  const seen = new Set(current.map((instance) => instance.id));
+  const merged = [...current];
+  for (const instance of extra) {
+    if (seen.has(instance.id)) continue;
+    seen.add(instance.id);
+    merged.push(instance);
+  }
+  return merged;
+}
+
+async function mergeKeystoneDungeons(region, instances, fetchData) {
+  try {
+    const names = await fetchCurrentDungeonNames(region, fetchData);
+    const index = await fetchData("/data/wow/journal-instance/index", `static-${region}`);
+    const journal = journalInstanceEntries(index).flatMap((entry) => {
+      const id = finiteNumber(entry?.id);
+      const name = text(entry?.name);
+      if (id == null || !name) return [];
+      return [{ id: Math.round(id), name, isRaid: false }];
+    });
+    const matched = matchJournalInstances(names, journal);
+    if (!matched) return instances;
+    return mergeInstances(instances, matched.map((instance) => ({ ...instance, isRaid: false })));
+  } catch {
+    return instances;
+  }
 }
 
 function failCatalog(stage, tierCount, instanceCount, uniqueItemCount) {
@@ -275,7 +303,9 @@ function toCatalogItem(payload, ref, iconUrl) {
   const id = finiteNumber(payload.id);
   const name = text(payload.name) || text(payload.preview_item?.name);
   const inventoryType = inventoryTypeOf(payload);
+  const quality = qualityOf(payload);
   if (id == null || !name || !keptInventoryTypes.has(inventoryType)) return null;
+  if (quality !== "epic" && quality !== "legendary") return null;
   return {
     id: Math.round(id),
     name,
@@ -283,7 +313,7 @@ function toCatalogItem(payload, ref, iconUrl) {
     inventoryType,
     itemClass: text(payload.item_class?.name) || text(payload.preview_item?.item_class?.name),
     itemSubclass: text(payload.item_subclass?.name) || text(payload.preview_item?.item_subclass?.name),
-    quality: qualityOf(payload),
+    quality,
     stats: tooltipStats(payload),
     armor: armorOf(payload),
     spells: spellsOf(payload),
@@ -392,6 +422,7 @@ export async function loadGearCatalog(region, {
       instances = [];
     }
   }
+  instances = await mergeKeystoneDungeons(region, instances, fetchData);
   if (instances.length === 0) {
     failCatalog(tiers.length === 0 ? "tiers" : "instances", tiers.length, 0, 0);
   }

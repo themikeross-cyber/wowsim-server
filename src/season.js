@@ -35,12 +35,11 @@ function text(value) {
 
 export function levelOptions(equippedItemLevel, canReach344 = false) {
   if (typeof equippedItemLevel !== "number" || !Number.isFinite(equippedItemLevel)) return [];
-  const floor = equippedItemLevel - 10;
   const options = new Set();
   for (const level of trackLevels) {
-    if (level >= floor && level <= trackMax) options.add(level);
+    if (level >= equippedItemLevel && level <= trackMax) options.add(level);
   }
-  if (canReach344) options.add(raidBonusMax);
+  if (canReach344 && raidBonusMax >= equippedItemLevel) options.add(raidBonusMax);
   options.add(equippedItemLevel);
   return [...options].sort((a, b) => a - b);
 }

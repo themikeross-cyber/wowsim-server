@@ -32,7 +32,8 @@ const simcSlots = new Map([
   ["offHand", "off_hand"],
 ]);
 
-const statNames = {
+const statLabels = {
+  armor: "Armor",
   str: "Strength",
   strength: "Strength",
   agi: "Agility",
@@ -42,21 +43,24 @@ const statNames = {
   sta: "Stamina",
   stamina: "Stamina",
   crit: "Critical Strike",
-  crit_rating: "Critical Strike",
+  critrating: "Critical Strike",
+  criticalstrike: "Critical Strike",
   haste: "Haste",
-  haste_rating: "Haste",
+  hasterating: "Haste",
   mastery: "Mastery",
-  mastery_rating: "Mastery",
+  masteryrating: "Mastery",
   vers: "Versatility",
   versatility: "Versatility",
-  versatility_rating: "Versatility",
+  versatilityrating: "Versatility",
   leech: "Leech",
-  leech_rating: "Leech",
+  leechrating: "Leech",
   speed: "Speed",
-  speed_rating: "Speed",
+  speedrating: "Speed",
   avoidance: "Avoidance",
-  avoidance_rating: "Avoidance",
+  avoidancerating: "Avoidance",
 };
+
+const encodedStat = /(-?\d+(?:\.\d+)?)(avoidance|mastery|haste|leech|speed|armor|vers|crit|sta|str|int|agi)/gi;
 
 function finiteNumber(value) {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
@@ -131,86 +135,103 @@ function storePreviewCache(key, value, expiresAt) {
   }
 }
 
-function namedStat(name, value) {
-  const label = statNames[String(name ?? "").trim().toLowerCase()];
-  const amount = finiteNumber(value);
-  if (!label || amount == null || amount === 0) return null;
-  return { name: label, value: amount };
+function statLabel(name) {
+  const key = String(name ?? "").trim().toLowerCase().replace(/[^a-z]/g, "");
+  return statLabels[key] ?? null;
 }
 
-function statsFromReport(raw) {
+function parseAmount(value) {
+  const amount = Number(String(value ?? "").replace(/,/g, "").trim());
+  return Number.isFinite(amount) ? amount : null;
+}
+
+function statBag() {
   const stats = [];
-  if (Array.isArray(raw)) {
-    for (const stat of raw) {
-      const named = namedStat(stat?.name ?? stat?.type, stat?.value);
-      if (named) stats.push(named);
-    }
-    return stats;
-  }
-  if (raw && typeof raw === "object") {
-    for (const [name, value] of Object.entries(raw)) {
-      const named = namedStat(name, value);
-      if (named) stats.push(named);
-    }
-  }
-  return stats;
-}
-
-function armorValue(item) {
-  const direct = finiteNumber(item?.armor);
-  if (direct != null) return direct;
-  const stats = item?.stats;
-  if (stats && typeof stats === "object" && !Array.isArray(stats)) return finiteNumber(stats.armor);
-  return null;
-}
-
-function encodedItemId(encoded) {
-  if (typeof encoded !== "string") return null;
-  const match = encoded.match(/(?:^|[,])id=(\d+)(?:$|[,])/);
-  return match ? Number(match[1]) : null;
-}
-
-function entryItemId(entry) {
-  const id = Number(entry?.id ?? entry?.item_id);
-  if (Number.isInteger(id) && id > 0) return id;
-  return encodedItemId(entry?.encoded_item);
-}
-
-function gearEntries(gear) {
-  if (Array.isArray(gear)) {
-    return gear.filter((entry) => entry && typeof entry === "object");
-  }
-  if (gear && typeof gear === "object") {
-    return Object.entries(gear)
-      .filter(([, entry]) => entry && typeof entry === "object")
-      .map(([slot, entry]) => ({ ...entry, slot: entry.slot ?? slot }));
-  }
-  return [];
-}
-
-export function parseSimcItemReport(report, itemId, simcSlot = "head") {
-  const players = report?.sim?.players;
-  const player = Array.isArray(players) ? players[0] : null;
-  const entries = gearEntries(player?.gear);
-  const wantedSlot = String(simcSlot ?? "").toLowerCase();
-  const slotted = entries.find((entry) => String(entry.slot ?? "").toLowerCase() === wantedSlot);
-  const identified = entries.find((entry) => entryItemId(entry) === itemId);
-  let item = null;
-  if (slotted) {
-    const slottedId = entryItemId(slotted);
-    if (slottedId == null || slottedId === itemId) item = slotted;
-  }
-  if (!item) item = identified ?? null;
-  if (!item) return null;
-  const stats = statsFromReport(item.stats);
-  const armor = armorValue(item);
-  if (stats.length === 0 && armor == null) return null;
+  const seen = new Set();
+  let armor = null;
   return {
-    armor,
-    stats,
-    spells: [],
-    statsScaled: true,
+    add(name, rawAmount) {
+      const label = statLabel(name);
+      const amount = parseAmount(rawAmount);
+      if (!label || amount == null || amount === 0 || seen.has(label)) return;
+      seen.add(label);
+      if (label === "Armor") {
+        armor = amount;
+        return;
+      }
+      stats.push({ name: label, value: amount });
+    },
+    result() {
+      if (stats.length === 0 && armor == null) return null;
+      return { armor, stats, spells: [], statsScaled: true };
+    },
   };
+}
+
+function addDisplayLine(line, bag) {
+  const labeled = line.match(/^([A-Za-z][A-Za-z ]+?)\s*[:=]\s*([+-]?[\d,]+(?:\.\d+)?)$/);
+  if (labeled) {
+    bag.add(labeled[1], labeled[2]);
+    return;
+  }
+  const named = line.match(/^[+]?\s*([+-]?[\d,]+(?:\.\d+)?)\s+([A-Za-z][A-Za-z ]+)$/);
+  if (named) bag.add(named[2], named[1]);
+}
+
+function slotComments(profile, simcSlot) {
+  const lines = String(profile ?? "").split(/\r?\n/);
+  const prefix = `${String(simcSlot ?? "").trim().toLowerCase()}=`;
+  if (!prefix || prefix === "=") return "";
+  const start = lines.findIndex((line) => line.trim().toLowerCase().startsWith(prefix));
+  if (start < 0) return "";
+  const comments = [];
+  for (let index = start + 1; index < lines.length; index += 1) {
+    const line = lines[index].trim();
+    if (!line) break;
+    if (/^#\s*gear summary\b/i.test(line) || /^#\s*gear_/i.test(line)) break;
+    if (line.startsWith("#")) {
+      comments.push(line);
+      continue;
+    }
+    break;
+  }
+  return comments.join("\n");
+}
+
+export function parseSavedGearComments(profile, simcSlot = "head") {
+  const comments = slotComments(profile, simcSlot);
+  if (!comments) return null;
+  const bag = statBag();
+  const encoded = comments.match(/(?:^|[\s,])stats=([^\s,#]+)/i);
+  if (encoded) {
+    encodedStat.lastIndex = 0;
+    for (const match of encoded[1].matchAll(encodedStat)) bag.add(match[2], match[1]);
+    return bag.result();
+  }
+  for (const raw of comments.split(/\r?\n/)) addDisplayLine(raw.replace(/^#\s*/, "").trim(), bag);
+  return bag.result();
+}
+
+export function parseSpellQueryItem(text) {
+  const bag = statBag();
+  let inAttributes = false;
+  for (const raw of String(text ?? "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (/^attributes\s*:?\s*$/i.test(line)) {
+      inAttributes = true;
+      continue;
+    }
+    if (!line) {
+      if (inAttributes) inAttributes = false;
+      continue;
+    }
+    if (/^armor\b/i.test(line)) {
+      addDisplayLine(line, bag);
+      continue;
+    }
+    if (inAttributes) addDisplayLine(line, bag);
+  }
+  return bag.result();
 }
 
 function fallbackPreview(itemId, itemLevel, catalogItem) {
@@ -260,6 +281,39 @@ export function itemPreviewProfile({
   ].join("\n");
 }
 
+function runSimc(args) {
+  return new Promise((resolve) => {
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const child = spawn("simc", args, { shell: false, windowsHide: true });
+    const timer = setTimeout(() => {
+      child.kill();
+      finish({ code: null, stdout, stderr, error: new Error("simc item lookup timed out") });
+    }, lookupTimeoutMs);
+    child.stdout?.on("data", (chunk) => {
+      if (stdout.length < 20000) stdout += chunk.toString();
+    });
+    child.stderr?.on("data", (chunk) => {
+      if (stderr.length < 2000) stderr += chunk.toString();
+    });
+    child.on("error", (error) => finish({ code: null, stdout, stderr, error }));
+    child.on("close", (code) => finish({ code, stdout, stderr, error: null }));
+  });
+}
+
+function simcFailure(run) {
+  if (run.error) return { reason: "spawn" };
+  if (typeof run.code === "number" && run.code !== 0) return { reason: "exit", code: run.code };
+  return { reason: "unparsed" };
+}
+
 export function lookupSimcItem(itemId, itemLevel, context = {}) {
   const slot = context.slot || "head";
   const simcSlot = context.simcSlot || simcSlotFor(slot) || "head";
@@ -267,60 +321,44 @@ export function lookupSimcItem(itemId, itemLevel, context = {}) {
   const specName = context.specName || "Frost";
   const id = randomUUID();
   const profilePath = join(tmpdir(), `wowsim-item-${id}.simc`);
-  const jsonPath = join(tmpdir(), `wowsim-item-${id}.json`);
+  const savePath = join(tmpdir(), `wowsim-item-${id}.save.simc`);
   const profile = itemPreviewProfile({ itemId, itemLevel, slot, className, specName });
   return (async () => {
     await writeFile(profilePath, profile, "utf8");
-    await new Promise((resolve, reject) => {
-      const child = spawn("simc", [
-        profilePath,
-        "iterations=0",
-        "threads=1",
-        `json2=${jsonPath}`,
-      ], {
-        shell: false,
-        windowsHide: true,
-      });
-      let settled = false;
-      let stderr = "";
-      const finish = (fn, value) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        fn(value);
-      };
-      const timer = setTimeout(() => {
-        child.kill();
-        finish(reject, new Error("simc item lookup timed out"));
-      }, lookupTimeoutMs);
-      child.stdout?.on("data", () => {});
-      child.stderr?.on("data", (chunk) => {
-        if (stderr.length < 400) stderr += chunk.toString();
-      });
-      child.on("error", (error) => finish(reject, error));
-      child.on("close", (code) => {
-        if (code === 0) {
-          finish(resolve, undefined);
-          return;
-        }
-        if (typeof code === "number") {
-          log.warn("items_preview_simc", {
-            reason: "exit",
-            code,
-            detail: briefDetail(stderr),
-          });
-        }
-        finish(reject, new Error("simc item lookup failed"));
-      });
-    });
-    const report = JSON.parse(await readFile(jsonPath, "utf8"));
-    const parsed = parseSimcItemReport(report, itemId, simcSlot);
-    if (!parsed) {
-      log.warn("items_preview_simc", { reason: "unparsed", itemId, slot: simcSlot });
-      throw new Error("simc item lookup failed");
+    const saved = await runSimc([
+      profilePath,
+      "iterations=0",
+      "threads=1",
+      `save=${savePath}`,
+      "save_gear_comments=1",
+    ]);
+    let saveText = "";
+    try {
+      saveText = await readFile(savePath, "utf8");
+    } catch {
+      saveText = "";
     }
-    return parsed;
-  })().finally(() => Promise.all([removeTemp(profilePath), removeTemp(jsonPath)]));
+    const fromSave = parseSavedGearComments(saveText, simcSlot);
+    if (fromSave) return fromSave;
+    log.warn("items_preview_simc", {
+      method: "save",
+      ...simcFailure(saved),
+      itemId,
+      slot: simcSlot,
+      detail: briefDetail(saveText || saved.stderr || saved.error?.message),
+    });
+    const queried = await runSimc([`spell_query=item.id=${itemId}@${itemLevel}`]);
+    const fromQuery = parseSpellQueryItem(queried.stdout);
+    if (fromQuery) return fromQuery;
+    log.warn("items_preview_simc", {
+      method: "spell_query",
+      ...simcFailure(queried),
+      itemId,
+      slot: simcSlot,
+      detail: briefDetail(queried.stdout || queried.stderr || queried.error?.message),
+    });
+    throw new Error("simc item lookup failed");
+  })().finally(() => Promise.all([removeTemp(profilePath), removeTemp(savePath)]));
 }
 
 export function parseItemPreviewQuery(query) {

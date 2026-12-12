@@ -7,7 +7,8 @@ import {
   handleItemPreview,
   itemPreviewProfile,
   parseItemPreviewQuery,
-  parseSimcItemReport,
+  parseSavedGearComments,
+  parseSpellQueryItem,
   previewMidnightItem,
   simcSlotFor,
 } from "./itemPreview.js";
@@ -84,56 +85,24 @@ test("preview slots map onto SimulationCraft names and the profile uses the clas
   ].join("\n"));
 });
 
-test("a simc report scales armor and stats for the requested item", () => {
-  const parsed = parseSimcItemReport({
-    sim: {
-      players: [
-        {
-          gear: [
-            { id: 9, armor: 10, stats: [{ name: "str", value: 1 }] },
-            { id: 80, armor: 900, stats: { str: 420, sta: 0, haste: 88 } },
-          ],
-        },
-      ],
-    },
-  }, 80);
+test("save_gear_comments output scales the requested slot and ignores the gear summary", () => {
+  const profile = [
+    "mage=\"Preview\"",
+    "level=90",
+    "spec=frost",
+    "role=spell",
+    "",
+    "head=,id=80,ilevel=344",
+    "# ilevel=344,quality=epic,type=cloth,stats=910armor_1200int_450crit_300haste_200mastery_100vers_15leech_10speed_8avoidance_0sta",
+    "neck=,id=9,ilevel=344",
+    "# stats=50agi",
+    "",
+    "# Gear Summary",
+    "# gear_intellect=9999",
+    "# gear_armor=9999",
+  ].join("\n");
+  const parsed = parseSavedGearComments(profile, "head");
   assert.equal(parsed.statsScaled, true);
-  assert.equal(parsed.armor, 900);
-  assert.deepEqual(parsed.stats, [
-    { name: "Strength", value: 420 },
-    { name: "Haste", value: 88 },
-  ]);
-  assert.equal(parseSimcItemReport({ sim: { players: [{ gear: [] }] } }, 80), null);
-});
-
-test("object-keyed json2 gear maps rating stats and stats.armor", () => {
-  const parsed = parseSimcItemReport({
-    sim: {
-      players: [
-        {
-          gear: {
-            neck: { id: 9, stats: { strength: 1 } },
-            head: {
-              encoded_item: "head=,id=80,ilevel=344",
-              stats: {
-                intellect: 1200,
-                crit_rating: 450,
-                haste_rating: 300,
-                mastery_rating: 200,
-                versatility_rating: 100,
-                leech_rating: 15,
-                speed_rating: 10,
-                avoidance_rating: 8,
-                stamina: 0,
-                armor: 910,
-                bonus_armor: 4,
-              },
-            },
-          },
-        },
-      ],
-    },
-  }, 80, "head");
   assert.equal(parsed.armor, 910);
   assert.deepEqual(parsed.stats, [
     { name: "Intellect", value: 1200 },
@@ -145,37 +114,53 @@ test("object-keyed json2 gear maps rating stats and stats.armor", () => {
     { name: "Speed", value: 10 },
     { name: "Avoidance", value: 8 },
   ]);
-  const preferred = parseSimcItemReport({
-    sim: {
-      players: [
-        {
-          gear: {
-            main_hand: {
-              item_id: 15,
-              armor: 40,
-              stats: { strength: 500, armor: 12 },
-            },
-          },
-        },
-      ],
-    },
-  }, 15, "main_hand");
-  assert.equal(preferred.armor, 40);
-  assert.deepEqual(preferred.stats, [{ name: "Strength", value: 500 }]);
-  const encoded = parseSimcItemReport({
-    sim: {
-      players: [
-        {
-          gear: {
-            finger1: { encoded_item: "finger1=,id=80,ilevel=344", stats: { agility: 50 } },
-            head: { encoded_item: "head=,id=800,ilevel=344", stats: { intellect: 9 } },
-          },
-        },
-      ],
-    },
-  }, 80, "chest");
-  assert.equal(encoded.armor, null);
-  assert.deepEqual(encoded.stats, [{ name: "Agility", value: 50 }]);
+  const readable = parseSavedGearComments([
+    "main_hand=,id=15,ilevel=344",
+    "# Armor: 40",
+    "# Strength: 500",
+    "# Critical Strike: 88",
+  ].join("\n"), "main_hand");
+  assert.equal(readable.armor, 40);
+  assert.deepEqual(readable.stats, [
+    { name: "Strength", value: 500 },
+    { name: "Critical Strike", value: 88 },
+  ]);
+  assert.equal(parseSavedGearComments(profile, "chest"), null);
+  assert.deepEqual(parseSavedGearComments(profile, "neck").stats, [{ name: "Agility", value: 50 }]);
+});
+
+test("spell_query item output reads Armor and Attributes", () => {
+  const parsed = parseSpellQueryItem([
+    "Name             : Maze-roa, Warlord's Fury (id=80)",
+    "Item Level       : 344",
+    "Armor            : 910",
+    "Attributes:",
+    "  Intellect      : 1,200",
+    "  Stamina        : 0",
+    "  Critical Strike: 450",
+    "  Haste          : 300",
+    "  Mastery        : 200",
+    "  Versatility    : 100",
+    "  Leech          : 15",
+    "  Speed          : 10",
+    "  Avoidance      : 8",
+    "",
+    "Effects:",
+    "  Something      : 3",
+  ].join("\n"));
+  assert.equal(parsed.statsScaled, true);
+  assert.equal(parsed.armor, 910);
+  assert.deepEqual(parsed.stats, [
+    { name: "Intellect", value: 1200 },
+    { name: "Critical Strike", value: 450 },
+    { name: "Haste", value: 300 },
+    { name: "Mastery", value: 200 },
+    { name: "Versatility", value: 100 },
+    { name: "Leech", value: 15 },
+    { name: "Speed", value: 10 },
+    { name: "Avoidance", value: 8 },
+  ]);
+  assert.equal(parseSpellQueryItem("Name: Missing\nItem Level: 344\n"), null);
 });
 
 test("GET /api/items/preview validates input, caches scaled lookups, and does not cache failures", async () => {

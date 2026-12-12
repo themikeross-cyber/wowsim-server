@@ -13,11 +13,11 @@ import { simcRoleFor } from "./simcProfile.js";
 import { fetchSpecializations, findSpecialization, specsMissingFromWeaponTable } from "./specs.js";
 
 const optionsFrom280 = [
-  279, 280, 282, 285, 289, 292, 295, 298, 302, 305, 308, 311, 315, 318, 321, 324, 328, 331, 334,
+  280, 282, 285, 289, 292, 295, 298, 302, 305, 308, 311, 315, 318, 321, 324, 328, 331, 334,
 ];
 
 const optionsFrom300 = [
-  292, 295, 298, 300, 302, 305, 308, 311, 315, 318, 321, 324, 328, 331, 334,
+  300, 302, 305, 308, 311, 315, 318, 321, 324, 328, 331, 334,
 ];
 
 function piece(fields) {
@@ -412,7 +412,7 @@ test("level options follow the equipped item, an empty slot, and raid bonus", ()
     catalog: [chest(2)],
   });
   assert.deepEqual(equipped341.equipped, { itemId: 1, itemLevel: 341 });
-  assert.deepEqual(equipped341.candidates[0].levelOptions, [331, 334, 341]);
+  assert.deepEqual(equipped341.candidates[0].levelOptions, [341]);
 
   const equipped280 = selectGearCandidates({
     character: mageCharacter({
@@ -429,6 +429,7 @@ test("level options follow the equipped item, an empty slot, and raid bonus", ()
   const onTrack = levelOptions(292, false);
   assert.equal(onTrack.filter((level) => level === 292).length, 1);
   assert.equal(onTrack.includes(279), false);
+  assert.equal(onTrack.every((level) => level >= 292), true);
   assert.deepEqual(onTrack, [...onTrack].sort((a, b) => a - b));
 
   const emptySlot = selectGearCandidates({
@@ -460,8 +461,8 @@ test("level options follow the equipped item, an empty slot, and raid bonus", ()
     ],
   });
   assert.deepEqual(raidItems.candidates.map((candidate) => candidate.name), ["Early", "Late"]);
-  assert.deepEqual(raidItems.candidates[0].levelOptions, [331, 334, 341]);
-  assert.deepEqual(raidItems.candidates[1].levelOptions, [331, 334, 341, 344]);
+  assert.deepEqual(raidItems.candidates[0].levelOptions, [341]);
+  assert.deepEqual(raidItems.candidates[1].levelOptions, [341, 344]);
 
   const noLevel = selectGearCandidates({
     character: mageCharacter({ averageItemLevel: null, items: {} }),
