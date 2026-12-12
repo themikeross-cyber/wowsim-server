@@ -269,7 +269,7 @@ function slotSnippet(saveText, simcSlot) {
 const maceClasses = new Set(["priest", "druid", "shaman", "evoker"]);
 
 function dummyMainHand(className) {
-  const kind = maceClasses.has(String(className ?? "").trim().toLowerCase()) ? "mace_1h" : "sword_1h";
+  const kind = maceClasses.has(String(className ?? "").trim().toLowerCase()) ? "mace" : "sword";
   return `main_hand=dummy,weapon=${kind}_2.60speed_100min_200max`;
 }
 

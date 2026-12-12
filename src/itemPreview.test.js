@@ -88,7 +88,7 @@ test("preview slots map onto SimulationCraft names and the profile uses the clas
     "spec=frost",
     "role=attack",
     "finger1=,id=15,ilevel=344",
-    "main_hand=dummy,weapon=sword_1h_2.60speed_100min_200max",
+    "main_hand=dummy,weapon=sword_2.60speed_100min_200max",
     "",
   ].join("\n"));
   for (const className of ["Priest", "Druid", "Shaman", "Evoker"]) {
@@ -98,7 +98,7 @@ test("preview slots map onto SimulationCraft names and the profile uses the clas
       slot: "head",
       className,
       specName: className === "Priest" ? "Holy" : className === "Druid" ? "Restoration" : className === "Shaman" ? "Elemental" : "Devastation",
-    }).includes("main_hand=dummy,weapon=mace_1h_2.60speed_100min_200max"), true);
+    }).includes("main_hand=dummy,weapon=mace_2.60speed_100min_200max"), true);
   }
   assert.deepEqual(itemPreviewSimcArgs("profile.simc", "saved.simc"), [
     "profile.simc",
