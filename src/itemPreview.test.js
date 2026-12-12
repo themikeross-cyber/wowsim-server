@@ -6,9 +6,9 @@ import {
   clearItemPreviewCache,
   handleItemPreview,
   itemPreviewProfile,
+  itemPreviewSimcArgs,
   parseItemPreviewQuery,
   parseSavedGearComments,
-  parseSpellQueryItem,
   previewMidnightItem,
   simcSlotFor,
 } from "./itemPreview.js";
@@ -72,6 +72,13 @@ test("preview slots map onto SimulationCraft names and the profile uses the clas
   assert.equal(itemPreviewProfile({
     itemId: 15,
     itemLevel: 344,
+    slot: "mainHand",
+    className: "Warrior",
+    specName: "Arms",
+  }).includes("main_hand=dummy"), false);
+  assert.equal(itemPreviewProfile({
+    itemId: 15,
+    itemLevel: 344,
     slot: "ring1",
     className: "Death Knight",
     specName: "Frost",
@@ -81,8 +88,26 @@ test("preview slots map onto SimulationCraft names and the profile uses the clas
     "spec=frost",
     "role=attack",
     "finger1=,id=15,ilevel=344",
+    "main_hand=dummy,weapon=sword_1h_2.60speed_100min_200max",
     "",
   ].join("\n"));
+  for (const className of ["Priest", "Druid", "Shaman", "Evoker"]) {
+    assert.equal(itemPreviewProfile({
+      itemId: 15,
+      itemLevel: 344,
+      slot: "head",
+      className,
+      specName: className === "Priest" ? "Holy" : className === "Druid" ? "Restoration" : className === "Shaman" ? "Elemental" : "Devastation",
+    }).includes("main_hand=dummy,weapon=mace_1h_2.60speed_100min_200max"), true);
+  }
+  assert.deepEqual(itemPreviewSimcArgs("profile.simc", "saved.simc"), [
+    "profile.simc",
+    "iterations=0",
+    "threads=1",
+    "save=saved.simc",
+    "save_gear_comments=1",
+    "use_item_verification=0",
+  ]);
 });
 
 test("save_gear_comments output scales the requested slot and ignores the gear summary", () => {
@@ -92,10 +117,10 @@ test("save_gear_comments output scales the requested slot and ignores the gear s
     "spec=frost",
     "role=spell",
     "",
-    "head=,id=80,ilevel=344",
     "# ilevel=344,quality=epic,type=cloth,stats=910armor_1200int_450crit_300haste_200mastery_100vers_15leech_10speed_8avoidance_0sta",
-    "neck=,id=9,ilevel=344",
+    "head=,id=80,ilevel=344",
     "# stats=50agi",
+    "neck=,id=9,ilevel=344",
     "",
     "# Gear Summary",
     "# gear_intellect=9999",
@@ -127,40 +152,28 @@ test("save_gear_comments output scales the requested slot and ignores the gear s
   ]);
   assert.equal(parseSavedGearComments(profile, "chest"), null);
   assert.deepEqual(parseSavedGearComments(profile, "neck").stats, [{ name: "Agility", value: 50 }]);
-});
-
-test("spell_query item output reads Armor and Attributes", () => {
-  const parsed = parseSpellQueryItem([
-    "Name             : Maze-roa, Warlord's Fury (id=80)",
-    "Item Level       : 344",
-    "Armor            : 910",
-    "Attributes:",
-    "  Intellect      : 1,200",
-    "  Stamina        : 0",
-    "  Critical Strike: 450",
-    "  Haste          : 300",
-    "  Mastery        : 200",
-    "  Versatility    : 100",
-    "  Leech          : 15",
-    "  Speed          : 10",
-    "  Avoidance      : 8",
-    "",
-    "Effects:",
-    "  Something      : 3",
-  ].join("\n"));
-  assert.equal(parsed.statsScaled, true);
-  assert.equal(parsed.armor, 910);
-  assert.deepEqual(parsed.stats, [
-    { name: "Intellect", value: 1200 },
-    { name: "Critical Strike", value: 450 },
-    { name: "Haste", value: 300 },
-    { name: "Mastery", value: 200 },
-    { name: "Versatility", value: 100 },
-    { name: "Leech", value: 15 },
-    { name: "Speed", value: 10 },
-    { name: "Avoidance", value: 8 },
+  const comma = parseSavedGearComments([
+    "# 412 Armor, +820 Strength, +1230 Stamina, +456 Critical Strike, +321 Mastery",
+    "hands=,id=4,ilevel=344",
+  ].join("\n"), "hands");
+  assert.equal(comma.armor, 412);
+  assert.deepEqual(comma.stats, [
+    { name: "Strength", value: 820 },
+    { name: "Stamina", value: 1230 },
+    { name: "Critical Strike", value: 456 },
+    { name: "Mastery", value: 321 },
   ]);
-  assert.equal(parseSpellQueryItem("Name: Missing\nItem Level: 344\n"), null);
+  const encoded = parseSavedGearComments([
+    "# stats=412armor_820str_1230sta_456crit_321mastery",
+    "chest=,id=8,ilevel=344",
+  ].join("\n"), "chest");
+  assert.equal(encoded.armor, 412);
+  assert.deepEqual(encoded.stats, [
+    { name: "Strength", value: 820 },
+    { name: "Stamina", value: 1230 },
+    { name: "Critical Strike", value: 456 },
+    { name: "Mastery", value: 321 },
+  ]);
 });
 
 test("GET /api/items/preview validates input, caches scaled lookups, and does not cache failures", async () => {

@@ -168,14 +168,27 @@ function statBag() {
   };
 }
 
-function addDisplayLine(line, bag) {
-  const labeled = line.match(/^([A-Za-z][A-Za-z ]+?)\s*[:=]\s*([+-]?[\d,]+(?:\.\d+)?)$/);
+function addStatPiece(piece, bag) {
+  const labeled = piece.match(/^([A-Za-z][A-Za-z ]+?)\s*[:=]\s*([+-]?[\d,]+(?:\.\d+)?)$/);
   if (labeled) {
     bag.add(labeled[1], labeled[2]);
+    return true;
+  }
+  const named = piece.match(/^[+]?\s*([+-]?[\d,]+(?:\.\d+)?)\s+([A-Za-z][A-Za-z ]+)$/);
+  if (named) {
+    bag.add(named[2], named[1]);
+    return true;
+  }
+  return false;
+}
+
+function addDisplayLine(line, bag) {
+  const pieces = line.split(",").map((part) => part.trim()).filter(Boolean);
+  if (pieces.length > 1 && pieces.every((piece) => addStatPiece(piece, { add() {} }))) {
+    for (const piece of pieces) addStatPiece(piece, bag);
     return;
   }
-  const named = line.match(/^[+]?\s*([+-]?[\d,]+(?:\.\d+)?)\s+([A-Za-z][A-Za-z ]+)$/);
-  if (named) bag.add(named[2], named[1]);
+  addStatPiece(line, bag);
 }
 
 function slotComments(profile, simcSlot) {
@@ -185,10 +198,15 @@ function slotComments(profile, simcSlot) {
   const start = lines.findIndex((line) => line.trim().toLowerCase().startsWith(prefix));
   if (start < 0) return "";
   const comments = [];
+  const skipSummary = (line) => /^#\s*gear summary\b/i.test(line) || /^#\s*gear_/i.test(line);
+  for (let index = start - 1; index >= 0; index -= 1) {
+    const line = lines[index].trim();
+    if (!line.startsWith("#") || skipSummary(line)) break;
+    comments.unshift(line);
+  }
   for (let index = start + 1; index < lines.length; index += 1) {
     const line = lines[index].trim();
-    if (!line) break;
-    if (/^#\s*gear summary\b/i.test(line) || /^#\s*gear_/i.test(line)) break;
+    if (!line || skipSummary(line)) break;
     if (line.startsWith("#")) {
       comments.push(line);
       continue;
@@ -209,28 +227,6 @@ export function parseSavedGearComments(profile, simcSlot = "head") {
     return bag.result();
   }
   for (const raw of comments.split(/\r?\n/)) addDisplayLine(raw.replace(/^#\s*/, "").trim(), bag);
-  return bag.result();
-}
-
-export function parseSpellQueryItem(text) {
-  const bag = statBag();
-  let inAttributes = false;
-  for (const raw of String(text ?? "").split(/\r?\n/)) {
-    const line = raw.trim();
-    if (/^attributes\s*:?\s*$/i.test(line)) {
-      inAttributes = true;
-      continue;
-    }
-    if (!line) {
-      if (inAttributes) inAttributes = false;
-      continue;
-    }
-    if (/^armor\b/i.test(line)) {
-      addDisplayLine(line, bag);
-      continue;
-    }
-    if (inAttributes) addDisplayLine(line, bag);
-  }
   return bag.result();
 }
 
@@ -262,6 +258,21 @@ function briefDetail(text) {
   return String(text ?? "").replace(/\s+/g, " ").trim().slice(0, 180);
 }
 
+function slotSnippet(saveText, simcSlot) {
+  const text = String(saveText ?? "");
+  const needle = `${String(simcSlot ?? "").toLowerCase()}=`;
+  const at = text.toLowerCase().indexOf(needle);
+  const start = at < 0 ? 0 : Math.max(0, at - 120);
+  return text.slice(start, start + 300).replace(/\s+/g, " ").trim();
+}
+
+const maceClasses = new Set(["priest", "druid", "shaman", "evoker"]);
+
+function dummyMainHand(className) {
+  const kind = maceClasses.has(String(className ?? "").trim().toLowerCase()) ? "mace_1h" : "sword_1h";
+  return `main_hand=dummy,weapon=${kind}_2.60speed_100min_200max`;
+}
+
 export function itemPreviewProfile({
   itemId,
   itemLevel,
@@ -271,14 +282,27 @@ export function itemPreviewProfile({
 } = {}) {
   const simcSlot = simcSlotFor(slot) ?? "head";
   const role = simcRoleFor(className, specName) ?? "attack";
-  return [
+  const lines = [
     `${simcToken(className)}="Preview"`,
     "level=90",
     `spec=${simcToken(specName)}`,
     `role=${role}`,
     `${simcSlot}=,id=${itemId},ilevel=${itemLevel}`,
-    "",
-  ].join("\n");
+  ];
+  if (simcSlot !== "main_hand") lines.push(dummyMainHand(className));
+  lines.push("");
+  return lines.join("\n");
+}
+
+export function itemPreviewSimcArgs(profilePath, savePath) {
+  return [
+    profilePath,
+    "iterations=0",
+    "threads=1",
+    `save=${savePath}`,
+    "save_gear_comments=1",
+    "use_item_verification=0",
+  ];
 }
 
 function runSimc(args) {
@@ -325,13 +349,7 @@ export function lookupSimcItem(itemId, itemLevel, context = {}) {
   const profile = itemPreviewProfile({ itemId, itemLevel, slot, className, specName });
   return (async () => {
     await writeFile(profilePath, profile, "utf8");
-    const saved = await runSimc([
-      profilePath,
-      "iterations=0",
-      "threads=1",
-      `save=${savePath}`,
-      "save_gear_comments=1",
-    ]);
+    const saved = await runSimc(itemPreviewSimcArgs(profilePath, savePath));
     let saveText = "";
     try {
       saveText = await readFile(savePath, "utf8");
@@ -345,17 +363,7 @@ export function lookupSimcItem(itemId, itemLevel, context = {}) {
       ...simcFailure(saved),
       itemId,
       slot: simcSlot,
-      detail: briefDetail(saveText || saved.stderr || saved.error?.message),
-    });
-    const queried = await runSimc([`spell_query=item.id=${itemId}@${itemLevel}`]);
-    const fromQuery = parseSpellQueryItem(queried.stdout);
-    if (fromQuery) return fromQuery;
-    log.warn("items_preview_simc", {
-      method: "spell_query",
-      ...simcFailure(queried),
-      itemId,
-      slot: simcSlot,
-      detail: briefDetail(queried.stdout || queried.stderr || queried.error?.message),
+      detail: slotSnippet(saveText, simcSlot) || briefDetail(saved.stderr || saved.error?.message),
     });
     throw new Error("simc item lookup failed");
   })().finally(() => Promise.all([removeTemp(profilePath), removeTemp(savePath)]));
