@@ -3,3 +3,4 @@ node_modules
 mcp-door/.env
 logs/
 app-corpus/chunks.json
+.cursor/
