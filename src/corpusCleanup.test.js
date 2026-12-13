@@ -3,7 +3,11 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
-import { planCorpusCleanup } from "../scripts/run-corpus-cleanup.mjs";
+import {
+  countChunksSql,
+  planCorpusCleanup,
+  runCorpusCleanupLogged,
+} from "../scripts/run-corpus-cleanup.mjs";
 import * as corpusCleanup from "./corpusCleanup.js";
 import { flagChunk, proposeChunkRename, updateChunkSection } from "./corpusCleanup.js";
 
@@ -97,6 +101,47 @@ test("a garbled section label is flagged and not rewritten", () => {
     reason: "unreadable or garbled section label - skipped without guessing",
   }]);
   assert.equal(actions.some((action) => action.type === "update"), false);
+});
+
+test("a cleanup run writes start and finish logbook boundaries without changing touch lines", async () => {
+  const queries = [];
+  const client = {
+    async query(sql, params) {
+      queries.push({ sql, params });
+      if (sql === countChunksSql) return { rows: [{ count: 1 }] };
+      if (String(sql).startsWith("SELECT id,")) {
+        return {
+          rows: [{
+            id: 88021,
+            source: "retail-midnight/gear.md",
+            chunk_index: 0,
+            content: "Clean unique body.",
+            game_version: "midnight",
+            section: "Gear",
+          }],
+        };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+  const from = logbookSize();
+  const summary = await runCorpusCleanupLogged(client);
+  assert.equal(summary.rowsBefore, 1);
+  assert.equal(summary.rowsAfter, 1);
+  assert.equal(summary.checked, 1);
+  assert.equal(summary.updated, 0);
+  assert.equal(summary.flagged, 0);
+  assert.equal(summary.proposed, 0);
+  assert.equal(summary.deleted, 0);
+  assert.equal(queries[0].sql, countChunksSql);
+  assert.equal(queries.at(-1).sql, countChunksSql);
+  assert.equal(queries.filter((call) => call.sql === countChunksSql).length, 2);
+  const lines = existsSync(logbookPath)
+    ? readFileSync(logbookPath, "utf8").slice(from).split(/\r?\n/).filter(Boolean)
+    : [];
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z  run_started  trigger: manual  rows_before: 1$/);
+  assert.match(lines[1], /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z  run_finished  rows_after: 1  checked: 1  updated: 0  flagged: 0  proposed: 0  deleted: 0$/);
 });
 
 test("corpus cleanup exports no delete function", () => {

@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import dotenv from "dotenv";
@@ -10,6 +10,52 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const readRowsSql = `SELECT id, source, chunk_index, content, game_version, section
 FROM app_corpus_chunks
 ORDER BY id`;
+export const countChunksSql = "SELECT COUNT(*)::int FROM app_corpus_chunks";
+
+function choreLogbookPath() {
+  const override = process.env.CHORE_LOGBOOK_PATH;
+  if (typeof override === "string" && override.trim()) return override.trim();
+  return join(root, "logs", "chore-logbook.log");
+}
+
+function logbookTimestamp() {
+  return new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+function appendLogbookLine(parts) {
+  const logbookPath = choreLogbookPath();
+  mkdirSync(dirname(logbookPath), { recursive: true });
+  appendFileSync(logbookPath, `${[logbookTimestamp(), ...parts].join("  ")}\n`, "utf8");
+}
+
+export function writeChoreRunStarted({ trigger = "manual", rowsBefore } = {}) {
+  appendLogbookLine(["run_started", `trigger: ${trigger}`, `rows_before: ${rowsBefore}`]);
+}
+
+export function writeChoreRunFinished({
+  rowsAfter,
+  checked,
+  updated,
+  flagged,
+  proposed,
+  deleted = 0,
+} = {}) {
+  appendLogbookLine([
+    "run_finished",
+    `rows_after: ${rowsAfter}`,
+    `checked: ${checked}`,
+    `updated: ${updated}`,
+    `flagged: ${flagged}`,
+    `proposed: ${proposed}`,
+    `deleted: ${deleted}`,
+  ]);
+}
+
+async function countCorpusChunks(client) {
+  const result = await client.query(countChunksSql);
+  const row = result.rows[0] ?? {};
+  return Number(Object.values(row)[0] ?? 0);
+}
 
 function headingsIn(content) {
   const headings = [];
@@ -248,6 +294,35 @@ export async function applyCorpusCleanup(client, rows, author = "chore-run") {
   };
 }
 
+function touchCounts(touches) {
+  return {
+    updated: touches.filter((touch) => touch.action === "updated").length,
+    flagged: touches.filter((touch) => touch.action === "flagged").length,
+    proposed: touches.filter((touch) => touch.action === "rename_proposed_not_applied").length,
+    deleted: 0,
+  };
+}
+
+export async function runCorpusCleanupLogged(client, author = "chore-run") {
+  const rowsBefore = await countCorpusChunks(client);
+  writeChoreRunStarted({ trigger: "manual", rowsBefore });
+  const result = await client.query(readRowsSql);
+  const summary = await applyCorpusCleanup(client, result.rows, author);
+  const counts = touchCounts(summary.touches);
+  const rowsAfter = await countCorpusChunks(client);
+  writeChoreRunFinished({
+    rowsAfter,
+    checked: summary.checked,
+    ...counts,
+  });
+  return {
+    ...summary,
+    rowsBefore,
+    rowsAfter,
+    ...counts,
+  };
+}
+
 function reportBody(summary) {
   const lines = [
     `# Corpus cleanup ${new Date().toISOString().slice(0, 10)}`,
@@ -291,15 +366,11 @@ async function main() {
   pool.on("error", () => {});
   const client = await pool.connect();
   try {
-    const result = await client.query(readRowsSql);
-    const summary = await applyCorpusCleanup(client, result.rows);
+    const summary = await runCorpusCleanupLogged(client);
     const reportPath = join(root, "reports", `corpus-cleanup-${new Date().toISOString().slice(0, 10)}.md`);
     mkdirSync(dirname(reportPath), { recursive: true });
     writeFileSync(reportPath, reportBody(summary), "utf8");
-    const updated = summary.touches.filter((touch) => touch.action === "updated").length;
-    const flagged = summary.touches.filter((touch) => touch.action === "flagged").length;
-    const proposed = summary.touches.filter((touch) => touch.action === "rename_proposed_not_applied").length;
-    console.log(`Checked ${summary.checked} rows. Updated ${updated}. Flagged ${flagged}. Proposed ${proposed}.`);
+    console.log(`Checked ${summary.checked} rows. Updated ${summary.updated}. Flagged ${summary.flagged}. Proposed ${summary.proposed}.`);
     console.log(reportPath);
     return 0;
   } catch (error) {
