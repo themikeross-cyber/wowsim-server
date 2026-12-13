@@ -44,6 +44,7 @@ import { getWowsimVersion } from "./foreverSim.js";
 import { clearUserHistory, getUserHistory, recordSearchHistory, recordSimHistory } from "./history.js";
 import { getSimcVersion } from "./simc.js";
 import { getSimJob, setSimFinishedHandler, SimQueueFullError, startSim, validateSimPost } from "./simJobs.js";
+import { mountMcpDoor } from "./mcpDoor.js";
 import { buildSimcProfile, SimcProfileError } from "./simcProfile.js";
 
 const { Pool } = pg;
@@ -735,6 +736,8 @@ app.get("/api/realms", async (req, res) => {
     finish(502, { error: "Realm list isn't available right now" });
   }
 });
+
+mountMcpDoor(app);
 
 app.use((err, req, res, next) => {
   if (err.type !== "entity.parse.failed") {
